@@ -367,14 +367,29 @@ class GitIntegration(unittest.TestCase):
         self.assertEqual(list((b[3]/"session-imports").iterdir()),[])
         self.assertFalse((b[2].parent/(session+".jsonl")).exists())
 
-    def test_session_revision_guard(self):
+    def test_session_revision_warning_and_opt_in_guard(self):
         a,b=self.clients
         self.setup_sessions(0); self.setup_sessions(1)
+        self.run_git(a[0],"-c","user.name=Test","-c","user.email=test@example.com","commit","--allow-empty","-m","original")
         p,session=self.transcript(0,"first")
         self.session_hook(0,p,session)
         self.run_git(b[0],"-c","user.name=Test","-c","user.email=test@example.com","commit","--allow-empty","-m","different revision")
-        with self.assertRaises(m.session_sync.SessionError):
-            self.session_cmd(1,"restore",session=session,device=None,allow_revision_mismatch=False)
+        original,local=self.git_head(a[0]),self.git_head(b[0])
+        (b[0]/"unsaved.md").write_text("work in progress")
+        with patch("sys.stderr",new=io.StringIO()) as err:
+            text,_=self.session_cmd(1,"restore",session=session,device=None)
+        self.assertEqual(Path(text.strip()).read_bytes(),p.read_bytes())
+        self.assertIn("warning",err.getvalue())
+        self.assertIn(original[:12],err.getvalue())
+        self.assertIn(local[:12],err.getvalue())
+        with self.assertRaisesRegex(m.session_sync.SessionError,"--strict-revision"):
+            self.session_cmd(1,"restore",session=session,device=None,strict_revision=True)
+        with patch("sys.stderr",new=io.StringIO()) as err:
+            text,_=self.session_cmd(1,"restore",session=session,device=None,allow_revision_mismatch=True)
+        self.assertEqual(err.getvalue(),"")
+        self.assertEqual(Path(text.strip()).read_bytes(),p.read_bytes())
+        self.assertEqual(self.git_head(b[0]),local)
+        self.assertEqual((b[0]/"unsaved.md").read_text(),"work in progress")
 
     def test_session_enable_disable_key_permissions(self):
         a=self.clients[0]
