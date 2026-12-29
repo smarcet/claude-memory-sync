@@ -1,52 +1,95 @@
 # Claude Memory Sync 1.2.1
 
-Plugin independiente de Claude Code para sincronizar la **memoria automática nativa** de proyectos Git y reglas globales autorizadas explícitamente, más snapshots de sesiones cifrados opcionales, entre Ubuntu y macOS mediante un repositorio privado de GitHub. No utiliza MCP, embeddings, servidores adicionales ni modelos de IA.
+Keep Claude Code's native project memory, selected global rules, and optional encrypted session transcripts in sync between Ubuntu and macOS. The plugin uses a private GitHub repository and Claude Code hooks. It runs locally without an MCP server, embeddings, or a separate AI model.
 
-## Retomar la última sesión en 1.2.1
+[Install](#install-on-each-machine) · [Upgrade](#upgrade-an-existing-installation) · [Share global rules](#share-global-rules) · [Set up encrypted sessions](#set-up-encrypted-sessions) · [Resolve conflicts](#resolve-memory-conflicts) · [Check Quality Layer](#check-compatibility-with-quality-layer)
 
-Con las sesiones ya habilitadas, abrí la terminal en el proyecto de destino y ejecutá un solo comando.
+## Resume the latest session
+
+If you already enabled session sync, wait for the source machine to finish uploading the last turn. Then open a terminal in the same Git project on the other machine and run this command.
 
 ```bash
 memory-sync sessions resume --latest
 ```
 
-El plugin actualiza el clon privado, elige la última sesión sincronizada de ese proyecto y la abre en Claude como una continuación independiente. El proceso de recuperación deja intactos la rama y los archivos del proyecto. Si el commit guardado difiere del local, muestra ambas revisiones y continúa. Revisá el estado actual antes de pedir cambios. Si preferís bloquear la recuperación por una diferencia de revisiones, agregá `--strict-revision`.
+The plugin updates the private clone, finds the most recently synced conversation for this project, and opens it in Claude as a new session. The original conversation stays intact. You can run the command directly, without starting Claude or looking up a session UUID first.
 
-Si ya tenés la 1.2.0, [actualizá la instalación existente](#actualizar-una-instalación-existente). Mantené tu clave, las autorizaciones y el wrapper. La versión 1.2.1 lee las sesiones anteriores sin migrarlas.
+**New in 1.2.1** — If the project commit has changed, the plugin shows both revisions and continues. It leaves your branch and working files alone. Check the current code before acting on earlier advice. Use `--strict-revision` if you want to stop when the commits differ.
 
-## Requisitos
+Already using 1.2.0? [Upgrade in place](#upgrade-an-existing-installation). Your existing sessions work without migration.
 
-- Claude Code con soporte de plugins y hooks (verificar `claude --version`).
-- Git, Python 3.9+ y Bash (Ubuntu y macOS).
-- Autenticación GitHub mediante SSH ya configurada, sin necesidad de escribir contraseñas en cada operación. Verificá `ssh -T git@github.com` desde cada equipo. HTTPS con un credential helper también funciona; no incluyas tokens en URLs.
-- Un repositorio **privado, inicializado con un README**. En GitHub, New repository → Private → Add a README. Ejemplo: `github.com/TU_USUARIO/claude-memory`.
-- Autorización para guardar las memorias de los proyectos en ese destino. Las memorias pueden contener información de terceros incluso si no incluyen credenciales. No utilices un repo personal para datos corporativos sin autorización.
+## What gets synced
 
-## Instalación (en cada máquina)
+| Data | What you authorize | Storage in the private repository |
+| --- | --- | --- |
+| Project memory | Git projects under the roots you choose | Plaintext Markdown under `projects/<host>/<owner>/<repo>/memory/` |
+| Global rules | Individual filenames on each machine | Plaintext Markdown under `global/rules/` |
+| Sessions | A separate opt-in for eligible projects | Transcripts encrypted with [age](https://github.com/FiloSottile/age) under `sessions/<host>/<owner>/<repo>/` |
 
-Descomprimí el ZIP y entrá en el directorio `claude-memory-sync`. Ejecutá:
+**The plugin encrypts session snapshots only.** Review what you are allowed to store in the destination. Even a file with no credentials can contain customer data or proprietary information. Get authorization before syncing work data to a personal repository.
+
+The plugin does not sync project source files, uncommitted changes, Claude settings, hooks, root-level `CLAUDE.md`, `AGENTS.md`, `RTK.md`, or Quality Layer's internal state. A transcript can still contain code, command output, and other sensitive material.
+
+## Requirements
+
+- Ubuntu or macOS with Git, Bash, Python 3.9 or later, and a version of Claude Code that supports plugins and hooks.
+- A **private GitHub repository with an initial commit**. When creating it, select **Private** and **Add a README**. Keep it separate from the public plugin repository and your development projects.
+- Non-interactive read and write access to that private repository from each machine. For SSH, check `ssh -T git@github.com` on each machine. HTTPS with a credential helper also works. Keep tokens out of remote URLs.
+- A local clone of each project you want to use, with a Git remote named `origin`.
+- For session sync, install `age` and `age-keygen` on each machine.
+
+## Install on each machine
+
+Download the [1.2.1 plugin ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.1/claude-memory-sync-1.2.1.zip), extract it, and open the `claude-memory-sync` directory that contains `install.sh`. You can also use a checkout of the plugin's source repository.
+
+In the commands below, replace `YOUR_USER/claude-memory` with your **private storage repository** and `ORG/PROJECT` with a **work project**. Set `--root` to the directory that contains your local Git projects. Repeat `--root` if you keep projects in multiple directories.
+
+### Start with one project
 
 ```bash
 bash install.sh \
-  --remote git@github.com:TU_USUARIO/claude-memory.git \
+  --remote git@github.com:YOUR_USER/claude-memory.git \
   --root "$HOME/git" \
-  --authorize-all \
+  --allow git@github.com:ORG/PROJECT.git \
   --confirm-private
 ```
 
-En macOS, reemplazá `"$HOME/git"` si tenés tus repositorios en otra carpeta. Se pueden indicar varios `--root`.
+Repeat `--allow` for each additional project. To authorize native memory for **all current and future repositories** under the selected roots, replace the `--allow` lines with `--authorize-all`. This setting does not enable session sync or add global rules.
 
-`--authorize-all` autoriza **todos los repositorios presentes y futuros** debajo de las raíces elegidas; no autoriza subir código ni transcripts por sí solo: solo memorias Markdown. Las sesiones requieren otra autorización explícita. `--confirm-private` afirma que verificaste que el destino es privado. Si el comando opcional `gh` está disponible y autenticado, se intenta verificar la visibilidad, y si se detecta que es público se rechaza la instalación. Si no se puede verificar, se depende de tu confirmación. Si luego cambiás la visibilidad del repositorio, suspendé primero el plugin.
+`--confirm-private` means you have verified the destination's visibility. If the GitHub CLI (`gh`) is available and authenticated, the installer also checks the repository and rejects a public destination. If that check is unavailable, the installer relies on your confirmation. Stop syncing before changing the repository's visibility.
 
-Para limitarlo a repos específicos, reemplazá `--authorize-all` por uno o más `--allow git@github.com:ORGANIZACION/REPO.git`. No se inventan permisos corporativos.
+The installer creates a dedicated clone at `~/.local/share/claude-memory-sync/repo`, copies the local marketplace, and registers the plugin for your user with Claude Code. Setup does not upload memory files. Claude Code manages its plugin registration. The installer leaves your project repositories, `CLAUDE.md`, and `autoMemoryDirectory` unchanged.
 
-El instalador crea un clon local en `~/.local/share/claude-memory-sync/repo`, copia un marketplace local y ejecuta los comandos oficiales `claude plugin marketplace add` y `claude plugin install ... --scope user`. No sube memorias durante el setup. Reiniciá Claude Code. Verificá `claude plugin list` y `/hooks` dentro de una sesión real (también la que inicia QualityLayer). Si la política de Claude impide marketplace local, no la deshabilites.
+Restart Claude Code and verify the installation.
 
-**No modifica manualmente** `~/.claude/settings.json`, `CLAUDE.md`, `autoMemoryDirectory`, ni la configuración de los repositorios de trabajo. Claude Code registra el plugin en sus archivos propios al instalarlo. No commits en los repos de desarrollo.
+```bash
+memory-sync version
+memory-sync status
+claude plugin list
+```
 
-## Actualizar una instalación existente
+Check `/hooks` in an actual Claude Code session, including one started through Quality Layer if you use it. If an administrator has disabled local marketplaces, respect that policy.
 
-En cada equipo, esperá a que termine el envío de la última conversación y cerrá Claude Code. Descomprimí la versión 1.2.1 en una carpeta nueva y ejecutá estos comandos desde el directorio que contiene `install.sh`.
+### If your shell cannot find the command
+
+The installer creates an executable wrapper at `~/.local/bin/memory-sync`. It replaces a direct symlink to the old CLI and preserves other existing wrappers.
+
+If the wrapper exists but the shell cannot find it, add the following line to `~/.bashrc` for Bash or `~/.zshrc` for zsh. Open a new terminal afterward.
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+You can also check the CLI directly, even when the wrapper is missing from `PATH`.
+
+```bash
+CLI="$HOME/.local/share/claude-memory-sync/marketplace/plugins/memory-sync/scripts/cli.sh"
+bash "$CLI" version
+```
+
+## Upgrade an existing installation
+
+On each machine, wait for the latest sync to finish and close Claude Code. Extract version 1.2.1 into a fresh directory. Run these commands from the directory containing `install.sh`.
 
 ```bash
 bash install.sh --upgrade
@@ -54,22 +97,126 @@ memory-sync version
 claude plugin list
 ```
 
-Comprobá que la CLI y el plugin instalado indiquen **1.2.1**. La actualización reutiliza el marketplace, el clon, las raíces, las reglas autorizadas, los permisos de sesiones y la identidad de cada equipo. Los hooks son los mismos de la 1.2.0. No repitas `init` ni `sessions enable` si las sesiones ya funcionan.
+Confirm that the CLI and installed plugin both report **1.2.1**. The upgrade reuses the marketplace, private clone, project roots, rule list, session permissions, and device identity. The hooks are unchanged from 1.2.0. If sessions already work, keep your existing key and skip `init` and `sessions enable`.
 
-Si falla la actualización del marketplace local después de copiar el código, revisá el error y el resultado de `claude plugin list`. Para reinstalar únicamente este plugin en un marketplace ya actualizado, usá `claude plugin uninstall memory-sync@local-memory-sync --scope user` seguido de `claude plugin install memory-sync@local-memory-sync --scope user`.
-
-El instalador crea un wrapper real en `~/.local/bin/memory-sync` si no existe, o corrige el symlink directo al CLI antiguo. Si existe otro wrapper, no lo sobrescribe. Si el comando no aparece en PATH, agregá `export PATH="$HOME/.local/bin:$PATH"` a `~/.bashrc` (Ubuntu) o `~/.zshrc` (macOS). Alternativa que evita problemas de PATH:
+If the marketplace update fails after the installer copies the files, inspect the error and `claude plugin list`. Once the marketplace contains the updated code, you can reinstall just this plugin.
 
 ```bash
-CLI="$HOME/.local/share/claude-memory-sync/marketplace/plugins/memory-sync/scripts/cli.sh"
-bash "$CLI" version
+claude plugin uninstall memory-sync@local-memory-sync --scope user
+claude plugin install memory-sync@local-memory-sync --scope user
 ```
 
-### Autorizar solo reglas propias
+## How automatic sync works
 
-Por defecto la lista global está vacía en cada equipo. Se autoriza cada **nombre exacto** de un archivo Markdown en `~/.claude/rules/` (o `$CLAUDE_CONFIG_DIR/rules/`). No se aceptan globs, subdirectorios, rutas ni enlaces simbólicos. El repositorio remoto no puede autorizar nuevos nombres.
+| Claude Code event | What the plugin does |
+| --- | --- |
+| `SessionStart` | Updates the private clone, syncs eligible memory and rules, and downloads encrypted snapshots. If the memory index changed, it supplies the updated index as historical context. |
+| `Stop` | Syncs in the background after a response. For an authorized session, it publishes a new encrypted snapshot when the transcript or recorded revision changes. |
+| `SessionEnd` | Attempts one final sync within Claude Code's short shutdown window. |
 
-Ejemplo para reglas propias. Confirmá antes que los archivos te pertenezcan y que puedas guardarlos en ese destino. Dejá fuera las reglas que administra Quality Layer.
+Wait for `Stop` to finish before closing Claude or switching machines. A system lock prevents overlapping sync operations on the same machine. Git operations have timeouts and never force-push. If a push fails, the dedicated clone keeps pending commits for a later sync. Hooks log failures without blocking Claude's decisions.
+
+The plugin syncs project memory only for eligible Git repositories. Global rules can sync even outside a Git project. Downloading a session does not open it or write a transcript into `~/.claude/projects/`. You choose when to resume.
+
+## Manage project memory
+
+Claude Code normally stores project memory in `~/.claude/projects/<project>/memory/`. The plugin uses the Git root, Claude settings, and the transcript path supplied by the hook to locate it. It syncs UTF-8 `.md` files, including files in non-hidden subdirectories. Hidden files and directories are skipped.
+
+The plugin identifies projects by their normalized `origin` remote. SSH and HTTPS URLs for the same repository resolve to the same project. Branches and clones of that repository share memory, even if their local paths differ. Repositories with different owners stay separate.
+
+For example, the following files belong to two different projects in the private repository.
+
+```text
+projects/github.com/acme/api/memory/MEMORY.md
+projects/github.com/acme/api/memory/architecture.md
+projects/github.com/acme/web/memory/MEMORY.md
+```
+
+### Sync existing memory for one project
+
+On the machine that already has the memories, open a terminal in the project's Git directory and run this command.
+
+```bash
+memory-sync sync
+```
+
+This syncs `MEMORY.md` and the project's other eligible Markdown files, including files that predate installation. It commits and pushes new local files to the private memory repository. It also imports remote changes. If a previously synced file disappeared, the [deletion rules](#resolve-memory-conflicts) apply. There is no upload-only mode in 1.2.1.
+
+Check the returned `project`, `local`, and `conflicts` fields. The `changes` count includes both directions. A value of zero can mean the files already match. If `project` is null, check the configured paths and whether the project has native auto memory. This command does not publish conversation transcripts or global rules.
+
+### Sync memory across multiple projects
+
+By default, the plugin syncs each project as you open it. Before syncing existing projects in bulk, review the files on the machine.
+
+```bash
+find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -type f -path '*/memory/*.md'
+```
+
+To inspect the configuration and sync memory across the configured roots, run the following commands. Sync works in both directions and can publish local files.
+
+```bash
+memory-sync status
+memory-sync sync-all
+```
+
+`sync-all` can process multiple projects. For a single project, use `memory-sync sync` instead. Neither command uploads historical conversations.
+
+### Change project access
+
+To exclude a project, even under a root authorized with `--authorize-all`, run this command on each machine where you want sync to stop.
+
+```bash
+memory-sync exclude git@github.com:ORG/PROJECT.git
+```
+
+To authorize it again, use `memory-sync allow git@github.com:ORG/PROJECT.git`. The project must still be within a configured root. Excluding a project leaves previously published files and their Git history in place.
+
+Running `init` again adds roots and permissions. Passing a narrower list does not revoke an earlier `--authorize-all`. Use explicit exclusions for projects you want to keep local.
+
+### Custom memory directories
+
+Claude's project directory naming convention can change. Worktrees, long paths, disabled auto memory, and custom directory settings can make discovery ambiguous. The plugin skips ambiguous cases. Check `/memory` in Claude Code, especially when managed settings apply.
+
+To select a native memory directory for a single manual sync, use an absolute path ending in `/memory`. Verify that the directory belongs to the project you specify.
+
+```bash
+memory-sync sync --cwd "$HOME/git/PROJECT" \
+  --memory-dir /absolute/path/to/project/memory
+```
+
+This override applies only to that command. It does not change Claude's configuration or override session path checks.
+
+### Resolve memory conflicts
+
+The plugin compares each file with its last shared state. A change on one side propagates to the other. Identical copies are accepted. If both sides changed differently, or if the first sync finds two different copies, the plugin preserves both versions for review.
+
+A deletion propagates only when both sides share a known previous state and the remaining copy has not changed. The plugin backs up files locally before replacing or deleting them.
+
+Inspect the log and conflict records.
+
+```bash
+tail -n 40 "$HOME/.local/share/claude-memory-sync/sync.log"
+find "$HOME/.local/share/claude-memory-sync/conflicts" -name conflict.json
+```
+
+After reviewing both versions, choose **one** resolution from the project directory.
+
+| Keep | Command |
+| --- | --- |
+| Local file | `memory-sync sync --file MEMORY.md --prefer local` |
+| File from the private clone | `memory-sync sync --file MEMORY.md --prefer remote` |
+
+You can also edit the copies to match and sync again. If concurrent pushes cause a Git conflict, inspect the dedicated memory clone before resolving the rebase or merge. Leave your development repositories untouched.
+
+The default data directory is `~/.local/share/claude-memory-sync/`. If you set `CLAUDE_MEMORY_SYNC_HOME`, adjust the paths in this guide and make sure the variable is available to Claude Code.
+
+## Share global rules
+
+Each machine starts with an empty list of authorized rules. Choose only files you own and are allowed to share. Leave rules managed by Quality Layer or other tools out of this list.
+
+Rules live in `~/.claude/rules/` or `$CLAUDE_CONFIG_DIR/rules/`. Use exact lowercase Markdown filenames. Paths, subdirectories, wildcards, and symlinks are rejected. Files in the remote repository cannot grant themselves permission to sync.
+
+Replace the example filenames with your own. Authorize the same names on both machines, even if the receiving machine does not have the files yet.
 
 ```bash
 memory-sync rules allow \
@@ -82,83 +229,85 @@ memory-sync rules status
 memory-sync rules sync
 ```
 
-Repetí exactamente la autorización en la segunda máquina (incluso si todavía no tiene esos archivos). A partir de ahí, los hooks sincronizan automáticamente. Claude Code carga reglas globales desde su directorio nativo: no hace falta editar `CLAUDE.md` ni `AGENTS.md`. Si una regla fue importada durante SessionStart, reiniciá Claude para asegurar que el contenido actualizado se cargue.
+The plugin stores each authorized file under `global/rules/<filename>` in the private repository. Claude loads rules from its native rules directory. You do not need to edit `CLAUDE.md` or `AGENTS.md`. If a rule arrived during `SessionStart`, restart Claude so it loads the updated content.
 
-**Rutas portables entre Ubuntu y macOS.** Antes de compartir una regla, revisá las rutas absolutas específicas de una máquina. Usá referencias como `$HOME/git` o `~/git` cuando la estructura sea igual en ambos sistemas. El plugin copia el archivo sin transformar instrucciones ni rutas. Los proyectos se clonan por separado.
+**Portable paths.** The plugin copies rules verbatim. Review machine-specific paths before sharing a rule. If both machines use the same directory layout, write paths such as `$HOME/git` or `~/git`. Clone your projects separately on each machine.
 
-En el repo privado se guardan las reglas en `global/rules/<nombre>.md`. No se sincronizan los archivos raíz `CLAUDE.md`, `AGENTS.md`, `RTK.md`, settings ni las reglas genéricas instaladas por Quality Layer, salvo que el operador autorice erróneamente una de ellas. No es posible inferir quién es propietario de un archivo por su nombre; **autorizá únicamente archivos de tu propiedad**. Las instrucciones de ambos plugins pueden tener conflictos semánticos, que no se detectan automáticamente.
+### Resolve rule conflicts
 
-### Conflictos de reglas globales
+The first sync preserves both copies if their contents differ. Once there is a shared baseline, a one-sided edit syncs automatically with a local backup. Different edits on both machines cause a conflict.
 
-- Primer encuentro con dos archivos diferentes: conflicto, no se pisa ninguno.
-- Con estado común y cambios en un solo lado: sincronización bidireccional con backup local.
-- Cambios diferentes en ambos lados: conflicto y snapshots locales.
-- Borrado posterior a la primera sincronización: conflicto; no se elimina la regla del otro equipo ni se restaura automáticamente. Elegí explícitamente la copia que todavía existe.
-- Excluir un nombre detiene la sincronización en ese equipo, no borra la regla ni su historia remota. Una posterior autorización empieza con una comparación nueva.
+**Global rules have an extra deletion safeguard.** If a previously synced rule disappears on one side, the plugin reports a conflict. To restore the rule, explicitly select the copy that still exists.
 
-```bash
-memory-sync rules sync --file dependency-versions.md --prefer local
-# O, solo tras revisar ambas versiones:
-memory-sync rules sync --file dependency-versions.md --prefer remote
-memory-sync rules exclude dependency-versions.md
-```
+| Keep | Command |
+| --- | --- |
+| Local rule | `memory-sync rules sync --file dependency-versions.md --prefer local` |
+| Rule from the private clone | `memory-sync rules sync --file dependency-versions.md --prefer remote` |
 
-No elimines datos de terceros manipulando el historial Git automáticamente. Los backups y conflictos se guardan localmente bajo `~/.local/share/claude-memory-sync/conflicts/`. El filtro de secretos no detecta todo; revisá los datos antes de autorizarlos.
+To stop syncing a rule on this machine, run `memory-sync rules exclude dependency-versions.md`. The local file and remote history remain intact. Reauthorizing the filename starts a fresh comparison. Backups and conflict records stay under `~/.local/share/claude-memory-sync/conflicts/`.
 
-### Comprobar sin interferir con Quality Layer
+## Set up encrypted sessions
 
-1. Antes de la actualización, anotá la salida de `claude plugin list` y revisá `/hooks` desde Claude.
-2. Tras instalar 1.2, autorizá únicamente una regla nueva de prueba, por ejemplo `memory-sync-smoke.md` con texto neutro, no instrucciones de comportamiento.
-3. Ejecutá `memory-sync rules sync`, verificá el archivo remoto bajo `global/rules/` y un working tree limpio en el clon.
-4. En la otra máquina autorizá el mismo nombre y ejecutá `memory-sync rules sync`. Verificá el contenido, editá la regla y repetí la sincronización.
-5. Comprobá que los hooks de Quality Layer siguen presentes y que un flujo normal de revisión funciona. El plugin no modifica sus hooks ni sus archivos no autorizados. Las pruebas locales no sustituyen esta comprobación.
-6. Excluí la regla de prueba en ambos equipos cuando termines; esto no borra el archivo local ni del historial.
+Session sync is **off by default**, even if you enabled memory sync for every project. A full transcript may include messages, file paths, passwords, customer data, source code, and tool output. Confirm that you can store encrypted copies of this material in your chosen repository.
 
-## Sesiones compartidas y cifradas
+### 1. Install age on both machines
 
-**Deshabilitado por defecto incluso si ya autorizaste todos los proyectos para sus memorias.** Los transcripts completos pueden contener datos de clientes, código, resultados de herramientas, contraseñas, rutas y mensajes. Confirmá que podés almacenar ese material cifrado en tu repositorio privado. No se hace un volcado de todas las conversaciones históricas. Se publican automáticamente las sesiones autorizadas a medida que Claude las usa.
-
-### 1. Instalar age en cada máquina
-
-Ubuntu:
+On Ubuntu, use APT.
 
 ```bash
 sudo apt update
 sudo apt install age
 ```
 
-macOS (con Homebrew):
+On macOS, use Homebrew.
 
 ```bash
 brew install age
 ```
 
-Verificá `age --version`, `command -v age-keygen` y que ambos estén en el PATH desde el cual se inicia Claude. Se admiten identidades nativas age X25519 y post-cuánticas; para las segundas necesitás age 1.3+ en ambos equipos. Si generás una identidad con una versión antigua de Ubuntu, age moderno también admite las identidades X25519.
+Run `age --version` and `command -v age-keygen` in the shell that launches Claude. Both tools must be on its `PATH`. The plugin supports native X25519 identities, including those created by older Ubuntu packages, and post-quantum identities. For post-quantum identities, use age 1.3 or later on both machines.
 
-### 2. Generar UNA identidad, solo en el primer equipo
+### 2. Generate one identity and share it securely
+
+If you already have an identity, use it. Generating a new key will not give you access to earlier snapshots. For a new setup, run this block **only on the first machine**.
 
 ```bash
-umask 077
-mkdir -p "$HOME/.config/claude-memory-sync"
-chmod 700 "$HOME/.config/claude-memory-sync"
-age-keygen -o "$HOME/.config/claude-memory-sync/session.agekey"
-chmod 600 "$HOME/.config/claude-memory-sync/session.agekey"
+(
+  set -e
+  umask 077
+  dir="$HOME/.config/claude-memory-sync"
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  if [ ! -e "$dir/session.agekey" ] && [ ! -L "$dir/session.agekey" ]; then
+    age-keygen -o "$dir/session.agekey"
+    chmod 600 "$dir/session.agekey"
+  fi
+)
 ```
 
-No ejecutes age-keygen de nuevo si el archivo existe. Guardá un backup seguro del archivo. **Nunca lo subas a GitHub, ni siquiera a un repo privado, ni lo pegues en un chat.** Copiá esa misma identidad al otro equipo mediante un canal seguro (por ejemplo SCP sobre SSH/Tailscale a una carpeta privada; verificá la identidad del host). En la segunda máquina prepará el directorio privado y dejá el archivo con permisos 600. No copies el config.json del plugin: cada máquina necesita un identificador de dispositivo distinto.
+**Keep the private key out of Git, including private repositories, and out of chat.** Make a secure backup. Transfer the same identity file to the second machine using a trusted channel, such as SCP over SSH after verifying the host. Keep it outside all project roots and the memory clone. On the receiving machine, use a private directory with mode `700` and a regular file owned by your user with mode `600`.
 
-### 3. Autorizar sesiones
+Verify that both machines print the same **public** recipient.
 
-Para un proyecto de prueba:
+```bash
+age-keygen -y "$HOME/.config/claude-memory-sync/session.agekey"
+```
+
+Keep each machine's `config.json` separate. Each device needs a unique ID, which the plugin generates when you first enable sessions.
+
+### 3. Authorize sessions on each machine
+
+Choose one of the following scopes. To start with a single project, use the same project remote you authorized during installation.
 
 ```bash
 memory-sync sessions enable \
   --identity "$HOME/.config/claude-memory-sync/session.agekey" \
-  --allow git@github.com:ORGANIZACION/REPO-DE-PRUEBA.git \
+  --allow git@github.com:ORG/PROJECT.git \
   --confirm-sensitive
+memory-sync sessions status
 ```
 
-Para todos los proyectos ya autorizados en el plugin (incluidos futuros repos bajo raíces autorizadas si así configuraste la memoria):
+To enable sessions for **every project already eligible for memory sync**, use this alternative. It also covers future projects if your memory settings allow them.
 
 ```bash
 memory-sync sessions enable \
@@ -168,45 +317,31 @@ memory-sync sessions enable \
 memory-sync sessions status
 ```
 
-Repetí la autorización en macOS con la misma identidad. Las restricciones por raíz y exclusiones de la memoria siguen aplicándose. Una nueva ejecución de enable reemplaza el alcance específico de sesiones; no cambia el scope de memorias ni reglas. No se cambia una identidad por otra automáticamente.
+Each `sessions enable` call **replaces the session scope on that machine**. Repeat `--allow` in the same command for every project you want to keep. Memory permissions, configured roots, and exclusions still apply. Enabling sessions leaves global rules alone and will not silently switch to a different encryption key.
 
-### 4. Flujo automático y recuperación
+### 4. Choose a conversation
 
-- SessionStart ya descarga el Git privado; por lo tanto también actualiza los snapshots cifrados. No escribe transcripts en `~/.claude/projects/` ni abre conversaciones de manera automática.
-- Stop (async) publica una copia cifrada si el transcript válido cambió desde el último snapshot. SessionEnd intenta una última copia, pero Claude impone un presupuesto de tiempo corto para este hook. Esperá a que Stop termine antes de cerrar; si la red o el lock impidieron sincronizar, reintentá manualmente.
-- Se usa el mismo lock y pull/push del motor de memorias; no hay hooks de decisión adicionales ni cambios en los hooks de Quality Layer. No se fuerza el push.
-- El nombre remoto es `sessions/<host>/<owner>/<repo>/<session-uuid>/<device-id>.jsonl.age`. El contenido es un encabezado JSON (repo, UUID, dispositivo, revisión Git) y el transcript crudo cifrados con age; nunca se escribe JSONL en claro al clon. Solo se exponen nombres de repositorio, IDs, tamaños e historial/fechas de Git.
-- Se comprueba que la sesión pertenezca a la ruta nativa esperada del repo Git. Rutas no estándar, transcript incompleto, enlaces simbólicos o sesiones mayores a 16 MiB se omiten. Los archivos auxiliares de Claude, subagentes, checkpoints y datos de otros plugins quedan fuera.
-- La misma sesión en dos dispositivos usa archivos distintos. No se mezcla ni reemplaza una historia divergente; para pasar a otra máquina se abre una nueva continuación. Cada equipo tiene un UUID aleatorio, generado una sola vez al habilitar.
-- Cada snapshot modificado ocupa otro blob en el historial Git. El repositorio crecerá (una conversación larga repetida puede ocupar mucho espacio); no hay purga o rotación automática. Borrar una sesión local o deshabilitar el plugin no borra las copias remotas históricas.
+From the work project, run `memory-sync sessions resume --latest` to continue the last synced conversation. The command refreshes the private clone before choosing a snapshot.
 
-#### Elegir una conversación
-
-En cualquiera de los equipos, entrá al repositorio de trabajo. Esperá a que el equipo de origen haya publicado el turno más reciente. No hace falta abrir Claude ni ejecutar `sessions list` antes de recuperar la conversación.
-
-```bash
-memory-sync sessions resume --latest
-```
-
-La opción `--latest` usa el historial Git del clon privado actualizado. Busca el cambio más reciente de un archivo de sesión que siga existiendo para el remoto del proyecto actual. Considera todos los equipos, incluido el actual, y todas las ramas de ese proyecto. Un nuevo turno en una conversación existente puede convertirla en la última. La hora local, la fecha del archivo y el orden de los UUID no afectan la selección. El plugin crea un commit por copia. Si un commit externo modifica varias copias a la vez, se usa la primera ruta válida que devuelve Git.
-
-| Necesidad | Comando |
+| Goal | Command |
 | --- | --- |
-| Retomar la última sesión de un equipo | `memory-sync sessions resume --latest --device ID_DEL_EQUIPO` |
-| Ver las copias disponibles y sus dispositivos | `memory-sync sessions list` |
-| Elegir una sesión concreta | `memory-sync sessions resume UUID` |
-| Exigir el mismo commit del proyecto | `memory-sync sessions resume --latest --strict-revision` |
-| Obtener solo la ruta de una copia descifrada | `memory-sync sessions restore --latest` |
+| Resume the latest session from a specific device | `memory-sync sessions resume --latest --device DEVICE_ID` |
+| List available session and device IDs | `memory-sync sessions list` |
+| Resume a specific conversation | `memory-sync sessions resume UUID` |
+| Require the same project commit | `memory-sync sessions resume --latest --strict-revision` |
+| Decrypt the latest snapshot and print its local path | `memory-sync sessions restore --latest` |
 
-Usá un UUID o `--latest` en cada recuperación. Para elegir una copia concreta de un UUID que existe en varios dispositivos, agregá `--device ID_DEL_EQUIPO`. Si no hay sesiones del proyecto o del dispositivo seleccionado, el comando termina con un error. Si falla la validación o el descifrado de la copia elegida, se detiene para evitar abrir por error otra conversación.
+Use either a UUID or `--latest`. If the same UUID has copies on several devices, add `--device DEVICE_ID` to select the one you want.
 
-#### Qué ocurre si cambió el commit
+**How the plugin chooses the latest session.** It follows the first-parent Git history of the updated private clone to find the most recently changed snapshot that still exists for the current project remote. It considers all project branches and devices, including the current device. An update to an older conversation can make it the latest. Machine clocks, file modification times, and UUID order do not determine the result.
 
-Tanto `resume` como `restore` comparan el commit que se guardó con la sesión con el commit local del proyecto. Desde 1.2.1 las diferencias generan un aviso y la recuperación continúa. La opción anterior `--allow-revision-mismatch` sigue siendo válida y silencia el aviso. Es incompatible con `--strict-revision`. Las comprobaciones de autorización, proyecto, equipo, clave e integridad se mantienen en los tres modos.
+The plugin makes one commit per changed snapshot. If an external commit changes several snapshots together, the first valid path Git returns wins. The command fails if no snapshot matches the project and device filter. It also stops if the selected snapshot fails validation or decryption, so you cannot accidentally resume an older conversation.
 
-`resume` descifra en una carpeta temporal privada, ejecuta `claude --resume /ruta/al/transcript.jsonl --fork-session` desde el proyecto y elimina la copia temporal cuando Claude termina. La continuación tiene un UUID nuevo. No sincroniza el código ni cambia el checkout. Revisá las rutas, los resultados de comandos anteriores y el estado de Quality Layer antes de seguir trabajando. Solo recuperá conversaciones de autores de confianza. Cifrar con age no acredita quién generó la copia.
+**When the project commit has changed.** Both `resume` and `restore` compare the commit recorded in the snapshot with your current project commit. A mismatch triggers a warning by default. Use `--strict-revision` to stop or the legacy `--allow-revision-mismatch` to silence the warning. The flags are mutually exclusive. All modes still verify authorization, project, session, device, key, and snapshot integrity.
 
-`restore` deja una copia local descifrada con permisos 600. Los avisos van a la salida de error y la ruta sale por la salida estándar, que podés capturar para un lanzador compatible.
+`resume` decrypts into a private temporary directory, starts `claude --resume /path/to/transcript.jsonl --fork-session` from the project root, and removes the temporary copy when Claude exits. The continuation receives a new UUID. Check local paths, previous command results, and Quality Layer task state before continuing. Only resume conversations from trusted sources. Encryption does not prove who created a snapshot.
+
+`restore` leaves a decrypted file on disk with mode `600`. It writes the file path to standard output and messages to standard error. You can pass the path to a compatible launcher and remove the copy afterward.
 
 ```bash
 if FILE="$(memory-sync sessions restore --latest)"; then
@@ -216,166 +351,149 @@ if FILE="$(memory-sync sessions restore --latest)"; then
 fi
 ```
 
-Mantené las copias temporales fuera de Git. Un cierre abrupto puede dejar copias privadas bajo `~/.local/share/claude-memory-sync/session-imports/`.
+Keep temporary copies outside Git. An abrupt exit can leave files in `~/.local/share/claude-memory-sync/session-imports/`.
 
-### 5. Verificar o desactivar
+### 5. Upload existing conversations
 
-En el proyecto original:
+Automatic sync covers authorized sessions as you use them. It does not bulk-upload your conversation history. To upload or retry one session, run the following commands on the machine that holds the original transcript. Replace `UUID` with the session ID from its native `UUID.jsonl` filename.
 
 ```bash
-memory-sync sessions sync UUID-DE-LA-SESION
+memory-sync sessions sync UUID
 memory-sync sessions list
 tail -n 40 "$HOME/.local/share/claude-memory-sync/sync.log"
 ```
 
-El UUID de una sesión se puede identificar por los archivos `.jsonl` de la carpeta nativa del proyecto o por `sessions list` después de la sincronización. El comando sync permite publicar una sesión existente manualmente (una por vez). No hay una importación masiva del historial.
+`sessions list` shows synced snapshots. If your goal is to upload the project's existing **Markdown memory**, use [`memory-sync sync`](#sync-existing-memory-for-one-project) instead.
 
-Verificá que el archivo Git tenga extensión `.jsonl.age` y que su primer renglón sea `age-encryption.org/v1`. La existencia de este encabezado no sustituye la prueba de descifrado. Los comandos manuales devuelven errores si falla el cifrado; los hooks solo registran errores sin emitir decisiones al agente. Al probar, usá una sesión sintética, sin material de trabajo sensible.
+<details>
+<summary>Upload missing local conversations for one project</summary>
+
+Version 1.2.1 accepts one session UUID per command. The optional example below runs that command once for each local transcript with no snapshot from this device. It uses the standard Claude project directory for the current checkout. It skips subagents, symbolic links, and IDs already present for this device. Use `sessions sync UUID` separately to update an existing snapshot.
+
+Close active sessions first, then run the block in an interactive terminal at the root of the intended project. Review the project, directory, and count before typing `SEND`. Each upload can add a commit and requires network access. A manual upload records the project's current commit and can change which conversation `--latest` selects.
+
+```bash
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+if os.getenv("CLAUDE_CODE_PROJECT_DIR_NAME"):
+    raise SystemExit("Custom Claude project directory names are unsupported.")
+
+root = Path(output("git", "rev-parse", "--show-toplevel")).resolve()
+config = Path(os.getenv("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
+folder = config / "projects" / re.sub(r"[^A-Za-z0-9-]", "-", str(root))
+if not folder.is_dir() or folder.is_symlink():
+    raise SystemExit(f"Check the native transcript directory: {folder}")
+
+status = json.loads(output("memory-sync", "sessions", "status"))
+if not status.get("enabled"):
+    raise SystemExit("Session sync is disabled.")
+entries = json.loads(output("memory-sync", "sessions", "list"))
+known = {x["session"] for x in entries if x["device"] == status["device"]}
+uuid = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+files = sorted(
+    (p for p in folder.glob("*.jsonl") if uuid.fullmatch(p.stem)
+     and p.stem not in known and not p.is_symlink() and p.is_file()),
+    key=lambda p: (p.stat().st_mtime_ns, p.name),
+)
+print(f"Project: {root}\nDirectory: {folder}\nMissing snapshots: {len(files)}")
+if not files:
+    raise SystemExit(0)
+print("Type SEND to upload these encrypted transcripts: ", end="", flush=True)
+with open("/dev/tty") as terminal:
+    if terminal.readline().strip() != "SEND":
+        raise SystemExit("Canceled.")
+
+failed = []
+for path in files:
+    result = subprocess.run(["memory-sync", "sessions", "sync", path.stem])
+    if result.returncode:
+        failed.append(path.stem)
+print(f"Completed: {len(files) - len(failed)}  Failed: {len(failed)}")
+if failed:
+    raise SystemExit("Review these session IDs: " + ", ".join(failed))
+PY
+```
+
+</details>
+
+### 6. Verify a round trip
+
+1. On the first machine, start a conversation in an authorized test project. Give Claude a unique code and ask it to keep it in the conversation only. Wait for the background upload.
+2. On the second machine, open the same project in a terminal and run `memory-sync sessions resume --latest`. Ask Claude for the code without repeating it or letting Claude read files.
+3. Add a second code to the resumed conversation. After it syncs, run the same command on the first machine and ask for both codes in order.
+4. If the project commits differ, check that the plugin warns and continues. Compare `git status --short` and `git rev-parse HEAD` before and after resuming. You can separately test `--strict-revision` to confirm it blocks the mismatch.
+
+To check automatic download specifically, inspect the private clone before and after starting Claude, **before** running `sessions list`, `restore`, or `resume`. Each of those commands also refreshes the clone.
+
+### Snapshot format and retention
+
+- The remote path is `sessions/<host>/<owner>/<repo>/<session-uuid>/<device-id>.jsonl.age`. The plugin encrypts the transcript and its JSON header together. The header records the project, session UUID, device ID, and Git revision.
+- Repository names, IDs, sizes, and Git history remain visible. The private clone never receives plaintext JSONL from the plugin. A file starting with `age-encryption.org/v1` has an age header. Verify recovery by actually resuming it.
+- The plugin checks the native transcript path and skips incomplete JSONL, symlinks, unexpected locations, and transcripts over 16 MiB. Separate subagent files, checkpoints, and other plugins' state are excluded.
+- Each device writes its own copy. The plugin refuses to overwrite divergent history. Resume a fork to continue a conversation on another machine.
+- Every changed snapshot adds a Git blob. Repeated snapshots of long conversations can grow the repository considerably. There is no automatic history pruning.
+
+To stop future session uploads on the current device, run the following command.
 
 ```bash
 memory-sync sessions disable
 ```
 
-Deshabilita solo las sesiones en el equipo actual. Los recuerdos/rules existentes siguen funcionando, y los snapshots cifrados anteriores permanecen en Git. Si hay una clave comprometida, no basta con cambiarla: hay que tratar el historial remoto como potencialmente expuesto.
+Memory and rule sync continue. Disabling sessions or deleting a local conversation does not remove previous snapshots from Git. If the private key leaks, treat the encrypted history as potentially exposed.
 
-### 6. Verificar el cambio de equipo
+## Check compatibility with Quality Layer
 
-1. En un proyecto autorizado del primer equipo, pedile a Claude que recuerde un código de prueba solo en la conversación. Esperá a que termine el envío del turno.
-2. Entrá en el mismo proyecto del segundo equipo y ejecutá `memory-sync sessions resume --latest`. Pedile el código sin repetirlo ni permitir que consulte archivos.
-3. Agregá un segundo código en la continuación. Tras el envío, ejecutá el mismo comando en el primer equipo y pedí ambos códigos en orden.
-4. Si las revisiones difieren, confirmá que ves un aviso y que Claude abre la conversación. Revisá `git status --short` y `git rev-parse HEAD` del proyecto antes y después. Podés probar `--strict-revision` por separado para comprobar el bloqueo opcional.
+1. Before upgrading, record `claude plugin list` and inspect `/hooks` in Claude Code. Note any hooks your Quality Layer installation provides.
+2. Create a disposable rule of your own, such as `memory-sync-smoke.md`, with neutral text. Authorize only that test filename for this check using `memory-sync rules allow memory-sync-smoke.md`.
+3. Run `memory-sync rules sync`. Check the file under `global/rules/` in the private clone and confirm the working tree is clean.
+4. On the second machine, authorize the same filename and run the same sync command. Verify the contents, edit the test rule, sync again, and confirm the change on the first machine.
+5. Compare the hooks with your earlier list. Run your usual Quality Layer review in a new session and a resumed one. Confirm that it still works and check the project for unexpected changes.
+6. Run `memory-sync rules exclude memory-sync-smoke.md` on both machines. Excluding the filename preserves the local files and Git history.
 
-## Uso diario
+Claude Memory Sync uses independent hooks. It does not install an MCP server, change Quality Layer hooks, or manage its planning and review workflow. Compatibility depends on your launcher, plugin policies, and rules. The plugin cannot detect who owns a rule or whether two instructions conflict.
 
-Los hooks sincronizan las memorias de proyectos Git autorizados y las reglas globales autorizadas incluso fuera de Git. Para retomar una conversación, ejecutá `memory-sync sessions resume --latest` dentro del proyecto.
+## Security and troubleshooting
 
-- SessionStart: sincroniza antes de comenzar a trabajar; si el índice cambió por una importación, lo entrega como referencia adicional porque el índice nativo puede haberse cargado antes del hook.
-- Stop: sincroniza en segundo plano después de una respuesta.
-- SessionEnd: intenta una última sincronización. Si otro hook ya está sincronizando, se evita una segunda operación concurrente.
+- Review imported memory and rules as carefully as local instructions. The plugin labels an imported memory index as historical context. Its contents can still influence Claude.
+- Memory and rule checks reject symlinks, non-regular files, invalid UTF-8, files over 256 KiB, and some common credential patterns. Each project memory tree is limited to 1,000 files and 20 MiB. These checks cannot detect every secret or identify all customer data.
+- If sync stops, inspect `memory-sync status` and the local `sync.log`. Hooks log failures without interrupting Claude. Manual commands report errors directly.
+- If Git reports a dirty or diverged memory clone, review its status, changes, and history before retrying. Avoid force-pushing or rewriting shared history to resolve a sync problem.
+- Store local backups, logs, conflict copies, and decrypted session files securely. The plugin publishes only through its dedicated Git clone.
 
-Se utiliza un lock de sistema, no duplicación de commits cuando no hay cambios y no se usa force push. Git conserva commits pendientes si la red cae; se reintenta al próximo evento. Las operaciones Git tienen timeout; el hook no emite decisiones que bloqueen Claude. Si una sincronización es interrumpida, inspeccioná el clon dedicado antes de reanudarla.
+## Tests
 
-El destino tiene esta estructura:
-
-```text
-projects/
-└── github.com/
-    └── openstackweb/
-        ├── summit-api/
-        │   └── memory/
-        │       ├── MEMORY.md
-        │       └── architecture.md
-        └── openstackid/
-            └── memory/
-```
-
-SSH y HTTPS se normalizan a una identidad común. Repositorios con igual nombre bajo distintos owners no se mezclan. Las ramas y clones del mismo remote comparten memoria; no se comparte el estado de archivos no pusheados. El scope de auto-memoria solo sincroniza archivos `.md` UTF-8 de la carpeta de memoria, incluso subcarpetas no ocultas; las sesiones tienen un mecanismo cifrado aparte.
-
-## Importar memorias existentes / comandos manuales
-
-El instalador **no hace una migración masiva automática**. El plugin va sincronizando cada proyecto cuando lo abrís. Para importar de una vez los repositorios autorizados:
-
-```bash
-CLI="$HOME/.local/share/claude-memory-sync/marketplace/plugins/memory-sync/scripts/cli.sh"
-bash "$CLI" status
-bash "$CLI" sync-all
-```
-
-Revisá antes los archivos a importar:
-```bash
-find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -type f -path '*/memory/*.md'
-```
-
-Forzar una sincronización puntual:
-```bash
-cd ~/git/summit-api
-bash "$CLI" sync
-```
-
-El estado, ruta del clon y log se pueden consultar con `status`. Log local: `~/.local/share/claude-memory-sync/sync.log`. Si configuraste `CLAUDE_MEMORY_SYNC_HOME` de forma personalizada, adaptá estas rutas y asegurate de que la variable esté disponible en Claude.
-
-Excluir un proyecto aunque esté dentro de la raíz autorizada:
-```bash
-bash "$CLI" exclude git@github.com:ORG/REPO.git
-```
-Reautorizarlo:
-```bash
-bash "$CLI" allow git@github.com:ORG/REPO.git
-```
-
-Excluir evita futuras sincronizaciones; **no elimina datos ya publicados ni su historial Git**.
-
-## Conflictos y borrados
-
-El motor compara hashes del último estado común, la copia local y el clon Git compartido, archivo por archivo.
-
-- Si solo cambió el lado local, se exporta.
-- Si solo cambió el remoto, se importa.
-- Si ambos contienen el mismo resultado, se acepta.
-- Si ambos cambiaron el mismo archivo a valores diferentes, no se sobreescribe ninguno y se guardan snapshots locales en `conflicts/`.
-- Una primera importación con contenido diferente en ambos equipos también se considera conflicto.
-- Un borrado se propaga únicamente cuando existe un estado común previo y el otro lado no cambió. Se preserva una copia local de lo eliminado o reemplazado.
-
-Ver log y snapshots:
-```bash
-tail -n 40 ~/.local/share/claude-memory-sync/sync.log
-find ~/.local/share/claude-memory-sync/conflicts -name conflict.json
-```
-
-Después de revisar las dos versiones, resolver un conflicto de un archivo concreto:
-```bash
-cd ~/git/summit-api
-bash "$CLI" sync --file MEMORY.md --prefer local
-# O elegir la versión del clon compartido:
-bash "$CLI" sync --file MEMORY.md --prefer remote
-```
-
-También se puede editar manualmente ambas copias para que coincidan y luego sincronizar. Si Git reporta divergencia por commits simultáneos de los dos equipos, no se fuerza nada. Revisá el clon dedicado y resolvé el rebase/merge manualmente; los repos de trabajo no se tocan.
-
-## Ubicación de memoria y compatibilidad con Claude Code
-
-Por defecto Claude Code almacena memorias en `~/.claude/projects/<project>/memory/`. Para localizar la memoria se usan la raíz Git, la configuración de Claude y la ruta de la conversación recibida por el hook. Cuando autorizás las sesiones, el plugin también lee la conversación para cifrarla. El formato del nombre de carpeta no es una API estable; los casos ambiguos se omiten de forma segura. Worktrees con dos carpetas válidas, rutas largas, ubicaciones personalizadas o overrides detectados requieren revisión. Claude y QualityLayer podrían aplicar configuraciones administradas que no sean visibles en los archivos usuales: en ese caso verificá la ruta con `/memory` y deshabilitá este plugin si no corresponde.
-
-Si necesitás sincronizar manualmente una ruta nativa específica:
-```bash
-bash "$CLI" sync --cwd ~/git/summit-api \
-  --memory-dir /ruta/absoluta/al/proyecto/memory
-```
-La ruta explícita es solo para esa sincronización y debe terminar en `/memory`; no cambia la configuración de Claude. No uses este mecanismo para mezclar dos repositorios. No se sincronizan `CLAUDE.md`, `AGENTS.md`, `RTK.md`, hooks, settings, JSONL en claro, archivos de código, reglas no autorizadas ni memoria propia de QualityLayer.
-
-## Seguridad y QualityLayer
-
-- Sin escritura en el repositorio de código ni modificación manual de hooks de QualityLayer.
-- No se instala ningún MCP ni se altera el flujo de planificación/revisión.
-- La memoria importada puede influir en Claude, como su memoria nativa. El índice se etiqueta como referencia histórica y no como reglas.
-- Para memorias y reglas, rechaza symlinks, archivos no regulares, no UTF-8, archivos excesivamente grandes y patrones comunes de credenciales. El filtro es conservador y **no es una solución DLP**; no detecta todos los secretos o datos de clientes. Revisá antes de sincronizar y autorizá solo repos apropiados.
-- Los logs y las copias de conflictos permanecen en el equipo. Las sesiones autorizadas se envían cifradas. Las memorias y las reglas autorizadas se envían en texto plano.
-- Solo se utilizan operaciones Git en el clon dedicado para publicar. No force push.
-- Hooks independientes; la compatibilidad real depende de cómo QualityLayer lance Claude y de las políticas de plugins de tu instalación. No se certificó esa integración en máquinas reales.
-
-## Pruebas
+Run the test suite from the plugin source directory.
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-Las pruebas usan repositorios Git temporales y dos clones. Cubren memorias, conflictos, reglas, permisos y sesiones, incluida la selección por historial Git cuando los relojes difieren. La mayoría de las pruebas de sesiones simulan age y el lanzamiento de Claude. Una prueba adicional usa age real si están instalados `age` y `age-keygen`. Para comprobar el funcionamiento en tus equipos, hacé también la prueba de cambio de equipo y verificá el flujo habitual de Quality Layer.
+Tests use temporary Git repositories and two clones to cover memory sync, conflicts, rules, permissions, and session selection even when machine clocks disagree. Most session tests simulate age and the Claude launcher. An additional integration test runs with real encryption when `age` and `age-keygen` are installed. For an end-to-end check, [verify a round trip](#6-verify-a-round-trip) and run your normal Quality Layer workflow on both machines.
 
-## Desinstalación
+## Uninstall
+
+From the plugin source directory, run the uninstaller.
 
 ```bash
 bash uninstall.sh
 ```
 
-Deshabilita/elimina únicamente el plugin del scope user. Preserva los recuerdos nativos, el clon de memoria y sus backups. Si querés quitar también el marketplace local, podés usar `claude plugin marketplace remove local-memory-sync` (no elimina la historia de GitHub).
+This removes the user-scoped plugin and preserves native memory, the private clone, and backups. To remove the local marketplace as well, run `claude plugin marketplace remove local-memory-sync`. Neither step deletes the repository or its history on GitHub.
 
-## Referencias oficiales
+## Official references
 
-- https://code.claude.com/docs/en/cli-reference
-- https://github.com/FiloSottile/age
-
-- https://code.claude.com/docs/en/memory
-- https://code.claude.com/docs/en/hooks
-- https://code.claude.com/docs/en/plugins/manifest-reference
-- https://code.claude.com/docs/en/plugins/install
-- https://code.claude.com/docs/en/plugins/create-marketplace
+- [Claude Code memory](https://code.claude.com/docs/en/memory)
+- [Claude Code hooks](https://code.claude.com/docs/en/hooks)
+- [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
+- [Plugin manifests](https://code.claude.com/docs/en/plugins/manifest-reference)
+- [Installing plugins](https://code.claude.com/docs/en/plugins/install)
+- [Creating a plugin marketplace](https://code.claude.com/docs/en/plugins/create-marketplace)
+- [age documentation](https://github.com/FiloSottile/age)
