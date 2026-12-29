@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -214,6 +215,54 @@ def choose(m,repo,ident,session,device):
     d=options[0]["device"]
     return repo/"sessions"/ident/session/(d+".jsonl.age"),d
 
+def latest_snapshot(m, repo, ident, device=None):
+    """Find the last surviving snapshot in the synced project's Git history."""
+    if device is not None:
+        device = device_id(device)
+    prefix = f"sessions/{ident}/"
+    glob = f":(glob){prefix}*/{device or '*'}.jsonl.age"
+    # The plugin commits one snapshot at a time. First-parent order is
+    # independent of clock skew and treats a merge as one publication.
+    # Page past removed files without reading a busy project's entire log.
+    skip = 0
+    while True:
+        paths = m.git(repo, "log", "--first-parent", "-m", "--no-renames",
+                      "--no-show-signature", "--no-color", "--format=", "-z",
+                      "--name-only", "--diff-filter=AMT", "--max-count=32",
+                      f"--skip={skip}", "HEAD", "--", glob).stdout
+        if not paths:
+            raise SessionError("No synchronized session found for this project and device filter")
+        for name in paths.split("\0"):
+            if not name.startswith(prefix):
+                continue
+            session, _, filename = name[len(prefix):].partition("/")
+            source = filename.removesuffix(".jsonl.age")
+            if not ID.fullmatch(session) or not DEVICE.fullmatch(source):
+                continue
+            if filename != source + ".jsonl.age" or (device and source != device):
+                continue
+            path = m.safe_path(repo / name)
+            if path.exists():
+                # Let decrypt() validate this exact file. Never silently open
+                # an older conversation on a key, integrity or size error.
+                return path, session, source
+        skip += 32
+
+def check_revision(m, root, meta, args):
+    current = m.git(root, "rev-parse", "--verify", "HEAD", check=False)
+    local = current.stdout.strip() if current.returncode == 0 else None
+    saved = meta.get("revision")
+    if local == saved:
+        return
+    detail = (f"Source Git revision differs (session {(saved or 'unavailable')[:12]}, "
+              f"local {(local or 'unavailable')[:12]})")
+    if getattr(args, "strict_revision", False):
+        raise SessionError(detail + ". Omit --strict-revision to continue.")
+    if not getattr(args, "allow_revision_mismatch", False):
+        print("Memory sync: warning: " + detail +
+              ". Continuing without changing the checkout. Verify context before editing.",
+              file=sys.stderr)
+
 def register(parser):
     p=parser.add_parser("sessions",help="Encrypted, opt-in Claude transcripts")
     sub=p.add_subparsers(dest="action",required=True)
@@ -227,11 +276,19 @@ def register(parser):
     for action in ("list","sync","restore","resume"):
         q=sub.add_parser(action)
         q.add_argument("--cwd",default=os.getcwd())
-        if action!="list":
+        if action=="sync":
             q.add_argument("session")
         if action in ("restore","resume"):
-            q.add_argument("--device")
-            q.add_argument("--allow-revision-mismatch",action="store_true")
+            selector = q.add_mutually_exclusive_group(required=True)
+            selector.add_argument("session", nargs="?", metavar="UUID", help="Specific session UUID")
+            selector.add_argument("--latest", action="store_true",
+                                  help="Most recently updated snapshot in this project's Git history")
+            q.add_argument("--device", help="Limit selection to this device ID")
+            policy = q.add_mutually_exclusive_group()
+            policy.add_argument("--strict-revision", action="store_true",
+                                help="Stop if the project commit differs (default: warn and continue)")
+            policy.add_argument("--allow-revision-mismatch", action="store_true",
+                                help="Continue without a revision warning (compatible with 1.2.0)")
 
 def command(m,args):
     if args.action in ("enable","disable","status"):
@@ -276,19 +333,22 @@ def command(m,args):
             m.git(repo,"push","origin","HEAD:refs/heads/"+cfg["branch"],timeout=12)
             print(json.dumps(result,indent=2))
             return
-        p,device=choose(m,repo,ident,args.session,args.device)
-        meta,data=decrypt(m,cfg,p,ident,args.session,device)
-        current=m.git(root,"rev-parse","--verify","HEAD",check=False)
-        revision=current.stdout.strip() if current.returncode==0 else None
-        if revision!=meta.get("revision") and not args.allow_revision_mismatch:
-            raise SessionError("Source Git revision differs; check branch/commit; use --allow-revision-mismatch only after review")
+        if getattr(args, "latest", False):
+            p, session, device = latest_snapshot(m, repo, ident, args.device)
+        else:
+            session = args.session
+            p, device = choose(m, repo, ident, session, args.device)
+        meta, data = decrypt(m, cfg, p, ident, session, device)
+        check_revision(m, root, meta, args)
+        if getattr(args, "latest", False):
+            print(f"Memory sync: latest session {session} (device {device})", file=sys.stderr)
         folder=m.DATA/"session-imports"
         m.safe_path(folder)
         if m.within(folder.resolve(),Path(cfg["clone"]).resolve()) or any(m.within(folder.resolve(),Path(x).expanduser().resolve()) for x in cfg["roots"]):
             raise SessionError("Keep session imports outside all Git repositories")
         folder.mkdir(mode=0o700,exist_ok=True)
         restore=Path(tempfile.mkdtemp(prefix="session-",dir=folder))
-        restored=restore/(args.session+".jsonl")
+        restored=restore/(session+".jsonl")
         m.atomic(restored,data)
     if args.action=="restore":
         # Print only the path for safe shell substitution. Never import into ~/.claude.

@@ -582,7 +582,7 @@ def main():
     if args.cmd=="init":
         init(args)
     elif args.cmd=="version":
-        print("1.2.0")
+        print("1.2.1")
     elif args.cmd=="sessions":
         return session_sync.command(sys.modules[__name__],args)
     elif args.cmd=="rules":
