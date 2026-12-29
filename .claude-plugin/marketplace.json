@@ -1,0 +1,13 @@
+{
+  "name": "local-memory-sync",
+  "owner": {
+    "name": "Local Memory Sync"
+  },
+  "plugins": [
+    {
+      "name": "memory-sync",
+      "source": "./plugins/memory-sync",
+      "description": "Synchronize Claude Code native memory, selected global rules and opt-in encrypted session snapshots."
+    }
+  ]
+}
