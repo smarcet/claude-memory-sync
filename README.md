@@ -1,16 +1,16 @@
-# Claude Memory Sync 1.2.2
+# Claude Memory Sync 1.2.3
 
 Keep Claude Code's native project memory, selected global rules, and optional encrypted session transcripts in sync between Ubuntu and macOS. The plugin uses a private GitHub repository and Claude Code hooks. It runs locally without an MCP server, embeddings, or a separate AI model.
 
-[Install](#install-on-each-machine) · [Upgrade](#upgrade-an-existing-installation) · [Share global rules](#share-global-rules) · [Set up encrypted sessions](#set-up-encrypted-sessions) · [Upload existing conversations](#5-upload-existing-conversations) · [Resolve conflicts](#resolve-memory-conflicts) · [Check Quality Layer](#check-compatibility-with-quality-layer)
+[Install](#install-on-each-machine) · [Upgrade](#upgrade-an-existing-installation) · [Automatic uploads](#how-automatic-sync-works) · [Share global rules](#share-global-rules) · [Set up encrypted sessions](#set-up-encrypted-sessions) · [Read session counts](#read-the-session-counts) · [Upload existing conversations](#5-upload-existing-conversations) · [Resolve conflicts](#resolve-memory-conflicts) · [Check Quality Layer](#check-compatibility-with-quality-layer)
 
 ## Quick start on two computers
 
-**New in 1.2.2** — Add one project to your session permissions, check how many conversations are missing, and upload them without copying UUIDs. If you use 1.2.0 or 1.2.1, [upgrade in place](#upgrade-an-existing-installation) on both computers. Existing keys and snapshots still work.
+**New in 1.2.3** — Authorized conversations up to 512 MiB now sync automatically. For transcripts over 16 MiB, the plugin waits two minutes after the last completed turn or schedules an immediate attempt when the session ends. A persistent queue lets the plugin retry after network failures. [Upgrade both computers](#upgrade-an-existing-installation) to use the new behavior with your existing keys and snapshots.
 
 Start with the same Git project checked out on both computers. Each checkout must be eligible for memory sync. If you have never enabled session sync, [set up encrypted sessions](#set-up-encrypted-sessions) first. Transcripts can contain secrets, source code, and customer data. Only authorize projects you are permitted to share.
 
-**On the computer with your conversations**, finish active turns, wait for background sync, and run these commands in the project directory.
+**On the computer with your conversations**, finish active turns and run these commands in the project directory. The first command authorizes the plugin to upload transcripts automatically as you use that project.
 
 ```bash
 memory-sync sessions allow
@@ -18,7 +18,7 @@ memory-sync sessions status
 memory-sync sessions sync-all --dry-run
 ```
 
-Check the project and pending count. If a transcript exceeds 16 MiB, make sure both computers have 1.2.2 or later. To encrypt and upload the missing conversations from this computer, run the following commands.
+Check the project and [session counts](#read-the-session-counts). Review the listed IDs before sharing any history. To encrypt and upload new and updated conversations from this computer, run the following commands.
 
 ```bash
 memory-sync sessions sync-all
@@ -37,7 +37,7 @@ memory-sync sessions resume --latest
 
 The continuation opens in Claude as a new session. The original conversation stays intact. If the project commit changed, the plugin shows both revisions and continues. Check the current code before acting on earlier advice. Use `--strict-revision` to stop when the commits differ.
 
-For future handoffs, wait for the last turn to sync and run just `memory-sync sessions resume --latest`. See [Choose a conversation](#4-choose-a-conversation) to select a device or resume a specific UUID.
+For future handoffs, wait for the last turn to sync, then run just `memory-sync sessions resume --latest` on the receiving computer. If you are switching immediately, [flush the queue](#switch-computers-without-waiting) on the sending computer first. See [Choose a conversation](#4-choose-a-conversation) to select a device or resume a specific UUID.
 
 ## What gets synced
 
@@ -61,7 +61,7 @@ The plugin does not sync project source files, uncommitted changes, Claude setti
 
 ## Install on each machine
 
-Download the [1.2.2 plugin ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.2/claude-memory-sync-1.2.2.zip), extract it, and open the `claude-memory-sync` directory that contains `install.sh`. You can also use a checkout of the plugin's source repository.
+Download the [1.2.3 plugin ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.3/claude-memory-sync-1.2.3.zip), extract it, and open the `claude-memory-sync` directory that contains `install.sh`. You can also use a checkout of the plugin's source repository.
 
 In the commands below, replace `YOUR_USER/claude-memory` with your **private storage repository** and `ORG/PROJECT` with a **work project**. Set `--root` to the directory that contains your local Git projects. Repeat `--root` if you keep projects in multiple directories.
 
@@ -110,7 +110,7 @@ bash "$CLI" version
 
 ## Upgrade an existing installation
 
-On each machine, wait for the latest sync to finish and close Claude Code. Extract the [1.2.2 plugin ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.2/claude-memory-sync-1.2.2.zip) into a fresh directory. Run these commands from the directory containing `install.sh`.
+On each machine, wait for the latest sync to finish and close Claude Code. Extract the [1.2.3 plugin ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.3/claude-memory-sync-1.2.3.zip) into a fresh directory. Run these commands from the directory containing `install.sh`.
 
 ```bash
 bash install.sh --upgrade
@@ -118,9 +118,11 @@ memory-sync version
 claude plugin list
 ```
 
-Confirm that the CLI and installed plugin both report **1.2.2**, then restart Claude Code. Upgrade **both computers** before sending transcripts larger than 16 MiB. Older versions cannot restore those large snapshots.
+Confirm that the CLI and installed plugin both report **1.2.3**, then restart Claude Code. Versions before 1.2.2 cannot restore transcripts larger than 16 MiB.
 
-The upgrade reuses the marketplace, private clone, project roots, rule list, session permissions, and device identity. It preserves the hooks from 1.2.0 and 1.2.1. If sessions already work, keep your existing key and skip `init` and `sessions enable`. To add a new project, run `memory-sync sessions allow` inside its checkout on each computer.
+The upgrade keeps the marketplace, private clone, project roots, rules, session permissions, device identity, and hook definitions. If sessions already work, keep your existing key and skip `init` and `sessions enable`. To add a new project, run `memory-sync sessions allow` inside its checkout on each computer.
+
+**Upgrading from 1.2.2** enables automatic uploads of large transcripts in projects you already authorized. Review your session permissions before resuming work, especially if you authorized all projects. Older conversations that you have not reopened can be [synced in bulk](#5-upload-existing-conversations).
 
 If the marketplace update fails after the installer copies the files, inspect the error and `claude plugin list`. Once the marketplace contains the updated code, you can reinstall just this plugin.
 
@@ -134,12 +136,33 @@ claude plugin install memory-sync@local-memory-sync --scope user
 | Claude Code event | What the plugin does |
 | --- | --- |
 | `SessionStart` | Updates the private clone, syncs eligible memory and rules, and downloads encrypted snapshots. If the memory index changed, it supplies the updated index as historical context. |
-| `Stop` | Syncs in the background after a response. For an authorized transcript up to 16 MiB, it publishes a new encrypted snapshot when the transcript or recorded revision changes. |
-| `SessionEnd` | Attempts one final sync within Claude Code's short shutdown window. |
+| `Stop` | After a response, attempts an immediate background upload for an authorized transcript up to 16 MiB. For a larger one, schedules an upload two minutes after the most recent `Stop` for that conversation. |
+| `SessionEnd` | Attempts to sync a small transcript during shutdown, with the queue available if the attempt fails. For a transcript over 16 MiB, requests immediate background processing even if the two-minute timer is still running. The transfer can finish after Claude exits. |
 
-Wait for `Stop` to finish before closing Claude or switching machines. A system lock prevents overlapping sync operations on the same machine. Git operations have timeouts and never force-push. If a push fails, the dedicated clone keeps pending commits for a later sync. Hooks log failures without blocking Claude's decisions.
+For example, if a 200 MiB conversation has completed turns at 10:00, 10:01, and 10:02, the next upload is due around 10:04. Closing the session at 10:03 brings that attempt forward. Upload duration depends on transcript size and connection speed. Keep the source computer awake until the transfer finishes.
 
 The plugin syncs project memory only for eligible Git repositories. Global rules can sync even outside a Git project. Downloading a session does not open it or write a transcript into `~/.claude/projects/`. You choose when to resume.
+
+### Background queue and retries
+
+On Ubuntu and macOS, a detached process runs under your user account while there is work to do. It needs no system service or login item. The queue persists locally under `~/.local/share/claude-memory-sync/queue/`. Jobs record the project path, session ID, source Git revision, and next attempt time. A branch change while the job waits does not replace the recorded revision. They contain no transcript text. Keep the native transcripts and their checkouts in place until the upload succeeds.
+
+If the network is unavailable, the worker waits 15 seconds before its first retry. The delay doubles after each failure up to 15 minutes. If the computer restarts or the worker is interrupted, the next Claude Code hook can restart processing. To retry sooner, use `memory-sync sessions flush` in the source checkout.
+
+Run `memory-sync sessions status` to inspect `queue`. Each job shows its `session`, `due` time in Unix seconds, and `attempts`. If `blocked` is true, the worker paused the job. Review `error`, address the issue, and run `memory-sync sessions flush` from the original checkout. A changed project remote, a missing key, or divergent history can require your attention.
+
+During a transfer, `sessions status` can report the queue and an in-progress message with unavailable remote counts. Let the transfer finish and check again. A lock serializes operations on the private clone. Git operations have timeouts and never force-push. Hooks log failures without changing Claude's decisions.
+
+### Switch computers without waiting
+
+On the **sending computer**, finish the active turn and let its `Stop` hook run. In the project checkout, use the following commands to process queued uploads immediately and check the result.
+
+```bash
+memory-sync sessions flush
+memory-sync sessions status
+```
+
+`flush` processes jobs for the current checkout and Claude configuration in the foreground. It reports `processed` and `failed`. To include local conversations that never entered the queue, use [`memory-sync sessions sync-all`](#5-upload-existing-conversations). Check that the session you need is absent from `queue`, `pending_sessions`, and `unknown_sessions`. The receiving computer can only see snapshots that have reached the private repository.
 
 ## Manage project memory
 
@@ -192,7 +215,7 @@ To exclude a project, even under a root authorized with `--authorize-all`, run t
 memory-sync exclude git@github.com:ORG/PROJECT.git
 ```
 
-To authorize it again, use `memory-sync allow git@github.com:ORG/PROJECT.git`. The project must still be within a configured root. Excluding a project leaves previously published files and their Git history in place.
+To authorize it again, use `memory-sync allow git@github.com:ORG/PROJECT.git`. The project must still be within a configured root. Excluding a project cancels its queued session jobs on that machine and leaves previously published files and their Git history in place. [Review any unpublished commits](#security-and-troubleshooting) if a push was interrupted.
 
 Running `init` again adds roots and permissions. Passing a narrower list does not revoke an earlier `--authorize-all`. Use explicit exclusions for projects you want to keep local.
 
@@ -358,17 +381,24 @@ If you see `Session synchronization not authorized for this project`, check whic
 
 #### Read the session counts
 
-`memory-sync sessions status` retains the existing configuration fields and adds `project`, `authorized`, three counts, and a `pending_sessions` list. It checks the remote only for an authorized project and never pushes. Unavailable counts are `null`. A zero means the count was available and empty.
+Run `memory-sync sessions status` inside the checkout. Check `project` and `authorized` first. The command checks the remote only for an authorized project and never pushes. An unavailable count is `null`. A zero means the count was available and empty.
 
 | Field | Meaning for the selected project |
 | --- | --- |
 | `local` | Unique local session IDs found in top-level `UUID.jsonl` files. |
 | `remote` | Unique synced session IDs across all devices. Multiple device copies count once. |
-| `pending` | Local IDs with no snapshot from this device. A copy from a different device still leaves this device's copy pending. |
+| `new` | Local sessions without a snapshot from **this device**. A copy from another device still counts toward `remote`. |
+| `updated` | Local transcripts that extend this device's published copy with more data. |
+| `synced` | Local transcripts that match this device's published copy. |
+| `unknown` | Local sessions that could not be safely compared or updated. Check `unknown_sessions` for the affected IDs and errors. |
+| `pending` | The sum of `new` and `updated`. Review `pending_sessions` for IDs, sizes in bytes, and reasons. |
+| `queued` | Jobs in this project's local upload queue. Inspect `queue` for details. A queued job may also be pending. |
 
-For example, if a laptop has four local conversations and only another computer has uploaded those same four IDs, the laptop can report `local = 4`, `remote = 4`, and `pending = 4`. A second computer with no local transcripts can report `local = 0`, `remote = 4`, and `pending = 0`. It can still resume a remote conversation.
+For example, if you have four local sessions, three published copies, and no later edits, expect `new = 1`, `synced = 3`, and `pending = 1`. After all four sync, adding a turn to one of them can leave `local = 4` and `remote = 4` while `updated = 1`. A second computer with no local transcripts can report `local = 0`, `remote = 4`, and `pending = 0`. It can still resume a remote conversation.
 
-Use `--cwd` with `sessions allow`, `sessions status`, or `sessions sync-all` to select a checkout from another directory.
+The plugin compares transcript contents against the published snapshots for this device. A local metadata cache under `~/.local/share/claude-memory-sync/session-index/` avoids repeated decryption when the files and snapshots have not changed. The first check after an upgrade can take longer and may need the age identity to decrypt existing snapshots. A successful [restore](#4-choose-a-conversation) on the receiving machine verifies that it can read the data.
+
+Use `--cwd` with `sessions allow`, `sessions status`, `sessions flush`, or `sessions sync-all` to select a checkout from another directory.
 
 ```bash
 memory-sync sessions status --cwd "$HOME/git/PROJECT"
@@ -413,14 +443,14 @@ Keep temporary copies outside Git. An abrupt exit can leave files in `~/.local/s
 
 For Markdown memory such as `MEMORY.md`, use [`memory-sync sync`](#sync-existing-memory-for-one-project) for the current project or [`memory-sync sync-all`](#sync-memory-across-multiple-projects) for eligible projects across your configured roots.
 
-The automatic hooks sync authorized conversations as you use them. To include older conversations, run the following commands on the computer that has the transcripts. Finish active turns and let the last background sync complete first.
+The automatic hooks sync authorized conversations as you use them. To include older conversations and changes made before this upgrade, run the following commands on the computer that has the transcripts. Finish active turns and let the last background sync complete first.
 
 ```bash
 memory-sync sessions status
 memory-sync sessions sync-all --dry-run
 ```
 
-Review the project and pending count. If you reused a checkout directory for a different repository, verify the listed UUIDs belong to this project before uploading. Both status and the preview report each missing transcript's UUID (`session`) and original size (`bytes`) in `pending_sessions`. The preview sends no transcripts. It can contact the private repository to check which snapshots exist. A pending file still has to pass validation before upload.
+Review the project and [session counts](#read-the-session-counts). If you reused a checkout directory for a different repository, verify the listed UUIDs belong to this project before uploading. Both status and the preview list each pending transcript's UUID (`session`), original size (`bytes`), and `reason` in `pending_sessions`. The preview can fetch and compare encrypted snapshots. It sends no transcripts. A pending file still has to pass validation before upload.
 
 If you are authorized to share the pending transcripts, upload them and check the result.
 
@@ -430,11 +460,11 @@ memory-sync sessions status
 memory-sync sessions list
 ```
 
-`memory-sync sessions sync-all` handles **one authorized project**. It looks for top-level `UUID.jsonl` transcripts, skips symbolic links and nested files such as subagent logs, and ignores filenames that are not session UUIDs. It encrypts missing snapshots for this device, starting with the oldest file modification time. Each upload records the project's current commit. A new upload can change which conversation [`--latest` selects](#4-choose-a-conversation).
+`memory-sync sessions sync-all` handles **one authorized project**. It looks for top-level `UUID.jsonl` transcripts, skips symbolic links and nested files such as subagent logs, and ignores filenames that are not session UUIDs. It publishes new transcripts and append-only updates from this device, starting with the oldest file modification time. It skips matching copies and preserves remote history if a transcript disappears, shrinks, or diverges. Each upload records the project's current commit. A new upload can change which conversation [`--latest` selects](#4-choose-a-conversation).
 
-The summary reports `uploaded`, `skipped`, and `failed`. After a successful push, `pending` counts the remaining local IDs without a snapshot from this device. A preview reports the current inventory without uploading anything. A partial failure returns a nonzero exit code. Inspect the reported errors. If a transcript was still being written, wait for the turn to complete and rerun the command. Successful uploads are skipped on the next run. Check the log at `~/.local/share/claude-memory-sync/sync.log` if needed.
+The summary reports `uploaded`, `skipped`, and `failed`. After a successful push, check both `pending` and `unknown` for remaining work. A partial failure returns a nonzero exit code. If a file was still being written, wait for the turn to complete and rerun the command. If a conversation diverged, keep both copies and resume the desired snapshot as a fork. Check `~/.local/share/claude-memory-sync/sync.log` for details.
 
-**Existing snapshots stay untouched.** A pending count of zero means every detected local UUID has a snapshot from this device. These counts check for the snapshot path in Git. Use `memory-sync sessions restore UUID` to check that the snapshot decrypts and all parts are intact. To update one existing snapshot after more turns or retry one failed upload, replace `UUID` with the session ID and run the following command.
+To sync a single conversation immediately, replace `UUID` with its session ID and run the following command.
 
 ```bash
 memory-sync sessions sync UUID
@@ -442,22 +472,20 @@ memory-sync sessions sync UUID
 
 #### Large conversations
 
-Automatic uploads stop when a transcript exceeds **16 MiB**. In 1.2.2, manual uploads support transcripts up to **512 MiB** before compression. Upgrade both computers first so the receiving plugin can restore the larger snapshot.
+Automatic and manual uploads support transcripts up to **512 MiB** before compression. For transcripts over **16 MiB**, the [background queue](#background-queue-and-retries) combines closely spaced updates to reduce CPU usage, network traffic, and Git history growth. If the file exceeds 512 MiB, keep it intact and start a new conversation for future work.
 
-- If the conversation has never synced from this computer, use `memory-sync sessions sync-all` to include it with other missing conversations.
-- If an earlier snapshot already exists, find the conversation ID with `memory-sync sessions list` and run `memory-sync sessions sync UUID` after the latest turn finishes. Repeat this manual step after further changes while the transcript is over the automatic limit.
-- If the file exceeds the manual limit, keep the original transcript intact and start a new conversation for future work.
-
-The plugin compresses large transcripts with gzip, divides the compressed stream into blocks of up to 16 MiB, and encrypts each block with age. The encrypted manifest records the order and checksums of any additional blocks. Use the usual `resume` or `restore` command on the other computer. The plugin handles reassembly and decompression.
+The plugin compresses large transcripts with gzip, divides the compressed stream into blocks of up to 16 MiB, and encrypts each block with age. The encrypted manifest records the order and checksums of any additional blocks. Each update publishes a complete encrypted snapshot, so a long-running conversation can consume substantial disk space and bandwidth. Use the usual `resume` or `restore` command on the other computer. The plugin handles reassembly and decompression.
 
 ### 6. Verify a round trip
 
-1. On the first machine, start a conversation in an authorized test project. Give Claude a unique code and ask it to keep it in the conversation only. Wait for the background upload.
+1. On the first machine, start a conversation in an authorized test project. Give Claude a unique code and ask it to keep it in the conversation only. Wait for the background upload. In a separate terminal in that checkout, run `memory-sync sessions status` and inspect the counts.
 2. On the second machine, open the same project in a terminal and run `memory-sync sessions resume --latest`. Ask Claude for the code without repeating it or letting Claude read files.
 3. Add a second code to the resumed conversation. After it syncs, run the same command on the first machine and ask for both codes in order.
 4. If the project commits differ, check that the plugin warns and continues. Compare `git status --short` and `git rev-parse HEAD` before and after resuming. You can separately test `--strict-revision` to confirm it blocks the mismatch.
 
 To check automatic download specifically, inspect the private clone before and after starting Claude, **before** running any session command that contacts the private repository.
+
+To test delayed uploads, use an authorized test conversation larger than 16 MiB. Add a harmless message, then inspect `memory-sync sessions status` within two minutes of the response. Check for the job in `queue`. Complete another turn and leave the session open. Once two minutes have passed after the last response, allow time for the transfer and check that the job clears and the transcript is `synced`. On the second machine, resume the conversation and verify the last message. To test the shutdown path, repeat the test and close Claude after the response instead of waiting.
 
 ### Snapshot format and retention
 
@@ -474,7 +502,7 @@ To stop future session uploads on the current device, run the following command.
 memory-sync sessions disable
 ```
 
-Memory and rule sync continue. Disabling sessions or deleting a local conversation does not remove previous snapshots from Git. If the private key leaks, treat the encrypted history as potentially exposed.
+Disabling sessions clears the local session queue and leaves memory and rule permissions intact. Existing Git commits remain in the private clone. If a push would include session history for a project or device that is no longer authorized, the plugin blocks the push until you [review the unpublished commits](#security-and-troubleshooting). Deleting a local conversation also leaves its published snapshots intact. If the private key leaks, treat the encrypted history as potentially exposed.
 
 ## Check compatibility with Quality Layer
 
@@ -482,19 +510,20 @@ Memory and rule sync continue. Disabling sessions or deleting a local conversati
 2. Create a disposable rule of your own, such as `memory-sync-smoke.md`, with neutral text. Authorize only that test filename for this check using `memory-sync rules allow memory-sync-smoke.md`.
 3. Run `memory-sync rules sync`. Check the file under `global/rules/` in the private clone and confirm the working tree is clean.
 4. On the second machine, authorize the same filename and run the same sync command. Verify the contents, edit the test rule, sync again, and confirm the change on the first machine.
-5. If you use session sync, choose a test project with harmless transcripts that you intend to authorize on this machine. Record `git status --short`, then run `memory-sync sessions allow`, `memory-sync sessions status`, and `memory-sync sessions sync-all --dry-run`. Verify the project and pending count before trying a real upload.
-6. Compare the hooks with your earlier list. Run your usual Quality Layer review in a new session and a resumed one. Confirm that it still works and check the project for unexpected changes.
+5. If you use session sync, choose a test project with harmless transcripts that you intend to authorize on this machine. Record `git status --short`, then run `memory-sync sessions allow`, `memory-sync sessions status`, and `memory-sync sessions sync-all --dry-run`. Verify the project and pending count before trying a real upload. [Test a round trip](#6-verify-a-round-trip) with a queued conversation if one is available.
+6. Compare the hooks with your earlier list. Run your usual Quality Layer review in a new session and a resumed one. Check that its review decisions still appear, its rules and settings are unchanged, and the plugin leaves no new files in your project.
 7. Run `memory-sync rules exclude memory-sync-smoke.md` on both machines. Excluding the filename preserves the local files and Git history.
 
-The `sessions allow`, `sessions status`, and `sessions sync-all` commands run only when you invoke them. They leave Quality Layer settings, hooks, and rules untouched. Claude Memory Sync uses independent hooks and does not manage Quality Layer's planning or review workflow. Compatibility depends on your launcher, plugin policies, and rules. The plugin cannot detect who owns a rule or whether two instructions conflict.
+The queue runs through Claude Memory Sync's existing hooks. Its worker processes authorized session uploads and leaves Quality Layer settings, hooks, and rules alone. The plugin does not manage Quality Layer's planning or review workflow. Compatibility depends on your launcher, plugin policies, and rules. The plugin cannot detect who owns a rule or whether two instructions conflict.
 
 ## Security and troubleshooting
 
 - Review imported memory and rules as carefully as local instructions. The plugin labels an imported memory index as historical context. Its contents can still influence Claude.
 - Memory and rule checks reject symlinks, non-regular files, invalid UTF-8, files over 256 KiB, and some common credential patterns. Each project memory tree is limited to 1,000 files and 20 MiB. These checks cannot detect every secret or identify all customer data.
-- If sync stops, inspect `memory-sync status` and the local `sync.log`. Hooks log failures without interrupting Claude. Manual commands report errors directly.
+- If an upload is delayed, check `memory-sync sessions status` on the sending machine. Inspect `queue`, `unknown_sessions`, any `error` field, and the local `sync.log`. If Git or SSH access failed, restore connectivity and run `memory-sync sessions flush` in the project. Keep native transcripts in place during retries.
+- If you revoked permission after an interrupted push, inspect `git status -sb` and `git log --oneline --name-only @{upstream}..HEAD` inside the **private memory clone**. The plugin blocks pushes containing unauthorized session history, even when a later sync concerns only memory or rules. Keep a secure backup and review those commits before deciding what to publish.
 - If Git reports a dirty or diverged memory clone, review its status, changes, and history before retrying. Avoid force-pushing or rewriting shared history to resolve a sync problem.
-- Store local backups, logs, conflict copies, and decrypted session files securely. The plugin publishes only through its dedicated Git clone.
+- Store local backups, logs, queue metadata, comparison caches, conflict copies, and decrypted session files securely. The plugin publishes only through its dedicated Git clone.
 
 ## Tests
 
@@ -504,13 +533,14 @@ Run the test suite from the plugin source directory.
 python3 -m unittest discover -s tests -v
 ```
 
-Tests use temporary Git repositories and two clones to cover memory sync, conflicts, rules, project permissions, session counts, bulk uploads, and session selection even when machine clocks disagree. Most session tests simulate age and the Claude launcher. An additional integration test runs with real encryption when `age` and `age-keygen` are installed. For an end-to-end check, [verify a round trip](#6-verify-a-round-trip) and run your normal Quality Layer workflow on both machines.
+Tests use temporary Git repositories and two clones to cover memory sync, conflicts, rules, project permissions, session comparisons, background uploads, bulk uploads, and session selection even when machine clocks disagree. Most session tests simulate age and the Claude launcher. An additional integration test runs with real encryption when `age` and `age-keygen` are installed. For an end-to-end check, [verify a round trip](#6-verify-a-round-trip) and run your normal Quality Layer workflow on both machines.
 
 ## Uninstall
 
-From the plugin source directory, run the uninstaller.
+If you have queued work to keep, run `memory-sync sessions flush` in each affected checkout and check the results before uninstalling. **Disable sessions first** to cancel any remaining jobs. A detached worker can otherwise keep retrying after plugin removal. From the plugin source directory, run the following commands.
 
 ```bash
+memory-sync sessions disable
 bash uninstall.sh
 ```
 
