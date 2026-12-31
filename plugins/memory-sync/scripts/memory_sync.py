@@ -333,14 +333,14 @@ def verify_destination(repo, cfg):
     if branch != cfg["branch"]:
         raise SyncError("Memory clone branch changed")
 
-def prepare(repo, cfg):
+def prepare(repo, cfg, timeout=12):
     if not repo.is_dir() or not (repo/".git").is_dir():
         raise SyncError("Memory clone not initialized; run installer")
     verify_destination(repo, cfg)
     if git(repo, "status", "--porcelain").stdout.strip():
         raise SyncError("Memory clone has uncommitted changes; inspect it manually")
     # Pull ONLY into the dedicated memory repo, never into source repositories.
-    p = git(repo, "pull", "--rebase", "--no-autostash", "origin", cfg["branch"], check=False, timeout=12)
+    p = git(repo, "pull", "--rebase", "--no-autostash", "origin", cfg["branch"], check=False, timeout=timeout)
     if p.returncode:
         git(repo, "rebase", "--abort", check=False)
         raise SyncError("Memory Git pull failed or diverged; no force push performed")
@@ -582,7 +582,7 @@ def main():
     if args.cmd=="init":
         init(args)
     elif args.cmd=="version":
-        print("1.2.1")
+        print("1.2.2")
     elif args.cmd=="sessions":
         return session_sync.command(sys.modules[__name__],args)
     elif args.cmd=="rules":
