@@ -1,5 +1,5 @@
 {
   "name": "memory-sync",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Private Git synchronization for Claude Code auto-memory, explicitly authorized global rules and encrypted session snapshots."
 }
