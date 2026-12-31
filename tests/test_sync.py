@@ -269,7 +269,7 @@ class GitIntegration(unittest.TestCase):
 
     def session_hook(self,k,p,session,event="SessionEnd"):
         env1,env2=self.session_env(k)
-        with env1,env2,patch.object(m,"verify_destination"),patch.object(m.session_sync,"age_run",side_effect=self.fake_age),patch("sys.stdin",io.StringIO(json.dumps({"hook_event_name":event,"cwd":str(self.clients[k][0]),"session_id":session,"transcript_path":str(p)}))),patch("sys.stdout",new=io.StringIO()) as out:
+        with env1,env2,patch.object(m.session_queue,"start"),patch.object(m,"verify_destination"),patch.object(m.session_sync,"age_run",side_effect=self.fake_age),patch("sys.stdin",io.StringIO(json.dumps({"hook_event_name":event,"cwd":str(self.clients[k][0]),"session_id":session,"transcript_path":str(p)}))),patch("sys.stdout",new=io.StringIO()) as out:
             m.hook()
             self.assertEqual(out.getvalue(),"")
 

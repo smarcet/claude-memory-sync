@@ -127,8 +127,8 @@ class SessionBulkTests(unittest.TestCase):
             preview = json.loads(out.getvalue())
             self.assertEqual(preview["uploaded"], 0)
             self.assertEqual(preview["pending_sessions"], [
-                {"session": FIRST, "bytes": older.stat().st_size},
-                {"session": SECOND, "bytes": newer.stat().st_size},
+                {"session": FIRST, "bytes": older.stat().st_size, "reason": "new"},
+                {"session": SECOND, "bytes": newer.stat().st_size, "reason": "new"},
             ])
         self.assertEqual(self.fx.git_head(self.fx.remote), original)
         self.assertFalse((self.repo / "sessions").exists())
@@ -153,6 +153,10 @@ class SessionBulkTests(unittest.TestCase):
         committed = self.fx.git_head(self.fx.remote)
         with local.open("a") as stream:
             stream.write('{"type":"assistant","message":"new turn"}\n')
+        self.status(1, 1, 1)
+        self.backfill(1)
+        self.assertNotEqual(self.fx.git_head(self.fx.remote), committed)
+        committed = self.fx.git_head(self.fx.remote)
         self.backfill(0, skipped=1)
         self.assertEqual(self.fx.git_head(self.fx.remote), committed)
 
@@ -264,7 +268,7 @@ class SessionBulkTests(unittest.TestCase):
         path.write_bytes(b'{"missing":"newline"}')
         result = json.loads(self.backfill(2, failed=1))
         self.assertEqual((result["local"], result["remote"], result["pending"]), (3, 2, 1))
-        self.assertEqual(result["pending_sessions"], [{"session": THIRD, "bytes": path.stat().st_size}])
+        self.assertEqual(result["pending_sessions"], [{"session": THIRD, "bytes": path.stat().st_size, "reason": "new"}])
         self.assertEqual(result["errors"][0]["session"], THIRD)
         self.fx.transcript(0, "repaired", THIRD)
         result = json.loads(self.backfill(1, skipped=2))
