@@ -15,6 +15,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 import session_sync
+import session_queue
 
 HOME = Path.home()
 DATA = Path(os.environ.get("CLAUDE_MEMORY_SYNC_HOME", str(HOME / ".local/share/claude-memory-sync"))).expanduser().resolve()
@@ -54,7 +55,7 @@ def log(msg):
     with p.open("a") as f:
         f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(msg).replace("\n", " ")[:700] + "\n")
 
-def git(where, *args, check=True, timeout=10):
+def git(where, *args, check=True, timeout=10, binary=False):
     env = os.environ.copy()
     for key in list(env):
         if key in {"GIT_DIR","GIT_WORK_TREE","GIT_INDEX_FILE","GIT_COMMON_DIR","GIT_PREFIX","GIT_OBJECT_DIRECTORY","GIT_ALTERNATE_OBJECT_DIRECTORIES","GIT_CONFIG_COUNT","GIT_CONFIG_PARAMETERS"} or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
@@ -64,7 +65,7 @@ def git(where, *args, check=True, timeout=10):
     env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=5")
     cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-C", str(where), *args]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=not binary, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise SyncError("Git timed out: " + args[0]) from None
     if check and p.returncode:
@@ -345,6 +346,27 @@ def prepare(repo, cfg, timeout=12):
         git(repo, "rebase", "--abort", check=False)
         raise SyncError("Memory Git pull failed or diverged; no force push performed")
 
+def push(repo, cfg, timeout=12):
+    # A previous connection failure may have left unpublished commits. Never
+    # send them via an unrelated hook after session consent has been revoked.
+    heads = git(repo, "rev-parse", "HEAD", "FETCH_HEAD").stdout.splitlines()
+    if len(heads)==2 and heads[0]==heads[1]:
+        return
+    changes = git(repo, "log", "-m", "--no-renames", "--no-show-signature",
+                  "--format=", "--name-only", "-z", "FETCH_HEAD..HEAD", "--", "sessions/").stdout
+    for path in set(changes.split("\0")) - {""}:
+        parts = path.split("/")
+        if len(parts) >= 2 and parts[-2].endswith(".parts"):
+            parts.pop()
+        if len(parts) < 5:
+            raise SyncError("Review unpublished session paths before pushing")
+        ident = "/".join(parts[1:-2])
+        device = parts[-1].split(".")[0]
+        job = dict(project=ident, device=device, destination=cfg["destination_id"])
+        if not session_queue.eligible(cfg,job):
+            raise SyncError("Unpublished session no longer authorized. Review the private clone before pushing.")
+    git(repo, "push", "origin", "HEAD:refs/heads/"+cfg["branch"], timeout=timeout)
+
 def commit_scope(repo, paths, message):
     if git(repo,"diff","--cached","--quiet",check=False).returncode != 0:
         raise SyncError("Memory clone index is not clean; inspect manually")
@@ -383,7 +405,7 @@ def global_scope(repo, cfg, prefer=None, selected=None):
         log("Global rules synchronized "+str(changes)+" files")
     return {"changes":changes,"conflicts":conflicts,"imported":imported}
 
-def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, include_global=False, global_only=False):
+def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, include_global=False, global_only=False, defer_session=False, job=None):
     result = {"project":None,"changes":0,"conflicts":[],"imported":False,"local":None}
     with locked(wait):
         cfg = read_json(CONFIG)
@@ -438,13 +460,13 @@ def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, inc
                 if global_only or git(repo,"status","--porcelain").stdout.strip():
                     raise
                 log("Global rules skipped: "+str(e))
-        if session_scope and event.get("hook_event_name") in ("Stop","SessionEnd"):
+        if session_scope and not defer_session and event.get("hook_event_name") in ("Stop","SessionEnd"):
             root,ident=session_scope
             try:
-                result["session"]=session_sync.snapshot(sys.modules[__name__],repo,cfg,root,ident,event.get("session_id"),event)
+                result["session"]=session_sync.snapshot(sys.modules[__name__],repo,cfg,root,ident,event.get("session_id"),event,job)
             except (session_sync.SessionError,SyncError,OSError,ValueError,KeyError) as e:
                 log("Session skipped: "+(str(e) if isinstance(e,(SyncError,session_sync.SessionError)) else type(e).__name__))
-        git(repo,"push","origin","HEAD:refs/heads/"+cfg["branch"],timeout=12)
+        push(repo,cfg)
         return result
 
 def edit_rules(args):
@@ -476,9 +498,32 @@ def hook():
         name = event.get("hook_event_name")
         if name not in ("SessionStart","Stop","SessionEnd"):
             return
-        # Stop is async; allow a short wait on the existing local lock.
-        wait = 10 if name=="Stop" and read_json(CONFIG).get("sessions",{}).get("enabled") else (1 if name=="SessionEnd" else 0)
-        result = sync(event["cwd"], event, wait=wait, include_global=True)
+        # Persist the job before network access and before waiting on the Git lock.
+        # The queue has its own short lock, so a later turn can supersede a job
+        # even while the worker is processing a large transcript.
+        module = sys.modules[__name__]
+        job = None
+        try:
+            if name in ("Stop", "SessionEnd"):
+                job = session_queue.enqueue(module, event)
+            if name != "Stop" or (job and job["large"]):
+                session_queue.start(module)
+            if job and job["large"] and name=="SessionEnd":
+                # The worker makes the final memory pass too. Claude can exit
+                # without waiting for remote Git, compression or encryption.
+                return
+        except Exception as exc:
+            log("Session queue: " + type(exc).__name__)
+        wait = 10 if name=="Stop" and job and not job["large"] else (1 if name=="SessionEnd" else 0)
+        result = {}
+        try:
+            result = sync(event["cwd"], event, wait=wait, include_global=True,
+                          defer_session=bool(job and job["large"]), job=job)
+        finally:
+            if job and not job["large"]:
+                session_queue.complete_inline(module, job, "session" in result)
+            if name=="Stop" or job:
+                session_queue.start(module)
         if name=="SessionStart" and result["imported"]:
             # Claude may have loaded its index before the hook; provide new index
             # as untrusted reference for this session, without changing rules.
@@ -582,7 +627,7 @@ def main():
     if args.cmd=="init":
         init(args)
     elif args.cmd=="version":
-        print("1.2.2")
+        print("1.2.3")
     elif args.cmd=="sessions":
         return session_sync.command(sys.modules[__name__],args)
     elif args.cmd=="rules":
@@ -608,6 +653,8 @@ def main():
                 cfg["excluded"]=[x for x in cfg.get("excluded",[]) if x!=ident]
                 cfg["allowed"]=sorted(set(cfg.get("allowed",[])+[ident]))
             save_json(CONFIG,cfg)
+            if args.cmd=="exclude":
+                session_queue.revoke(sys.modules[__name__],cfg)
             print(args.cmd+": "+ident)
     elif args.cmd=="sync":
         if bool(args.prefer) != bool(args.file):

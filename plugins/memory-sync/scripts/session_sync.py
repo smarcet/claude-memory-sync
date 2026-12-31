@@ -199,7 +199,7 @@ def encode_snapshot(m, ident, session, device, revision, data, identity_path, re
     payload=json.dumps(meta,sort_keys=True).encode()+b"\n"+first
     return seal(payload,identity_path,recipient), parts
 
-def expand_snapshot(m, path, identity_path, meta, first):
+def expand_snapshot(m, path, identity_path, meta, first, reader=encrypted_file):
     size=meta.get("bytes")
     hashes=meta.get("parts")
     if (meta.get("codec")!="gzip" or type(size) is not int or not 0<size<=MAX_SESSION
@@ -212,7 +212,7 @@ def expand_snapshot(m, path, identity_path, meta, first):
     block=first
     for index in range(len(hashes)+1):
         if index:
-            encrypted=encrypted_file(m,directory/f"{index:04d}.age")
+            encrypted=reader(m,directory/f"{index:04d}.age")
             if m.digest(encrypted)!=hashes[index-1]:
                 raise SessionError("Encrypted session part does not match the manifest")
             block=age_run(["age","-d","-i",str(identity_path)],encrypted)
@@ -232,17 +232,21 @@ def expand_snapshot(m, path, identity_path, meta, first):
         raise SessionError("Incomplete or corrupt compressed session")
     return data
 
-def decrypt(m,cfg,path,ident,session,device):
-    ciphertext=encrypted_file(m,path)
+def decrypt(m,cfg,path,ident,session,device,reader=encrypted_file):
+    ciphertext=reader(m,path)
     identity_path,_=key(m,cfg)
     payload=age_run(["age","-d","-i",str(identity_path)],ciphertext)
     meta,data=unpack(payload,ident,session,device)
     if meta["schema"]==2:
-        data=expand_snapshot(m,path,identity_path,meta,data)
+        data=expand_snapshot(m,path,identity_path,meta,data,reader)
     validate_transcript(data)
     return meta,data
 
-def snapshot(m,repo,cfg,root,ident,session,event=None):
+def source_revision(m, root):
+    p = m.git(root, "rev-parse", "--verify", "HEAD", check=False)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+def snapshot(m,repo,cfg,root,ident,session,event=None,job=None):
     s=authorize(cfg,ident)
     session=sid(session)
     device=device_id(s["device"])
@@ -251,8 +255,8 @@ def snapshot(m,repo,cfg,root,ident,session,event=None):
         raise SessionError("Native transcript does not exist yet")
     dest=m.safe_path(repo/"sessions"/ident/session/(device+".jsonl.age"))
     data=read_transcript(m,path,session,HOOK_LIMIT if event is not None else MAX_SESSION)
-    p=m.git(root,"rev-parse","--verify","HEAD",check=False)
-    revision=p.stdout.strip() if p.returncode==0 else None
+    # The source checkout can move while a worker waits for the network.
+    revision = job["revision"] if job and "revision" in job else source_revision(m, root)
     identity_path,recipient=key(m,cfg)
     meta={}
     if dest.exists():
@@ -387,8 +391,11 @@ def allow_project(m, cfg, ident):
         m.save_json(m.CONFIG, cfg)
     return {"project": ident, "authorized": True, "changed": changed}
 
+def fingerprint(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
 def local_sessions(m, root):
-    """Inventory filenames and sizes only. native_path rejects ambiguous uploads."""
+    """Collect regular native transcripts, sorted oldest first for --latest."""
     found = {}
     for folder in sorted(project_dirs(m, root)):
         m.safe_path(folder)
@@ -404,9 +411,10 @@ def local_sessions(m, root):
             except FileNotFoundError:
                 continue
             if stat.S_ISREG(info.st_mode):
-                found[path.stem] = (info.st_mtime_ns, info.st_size)
-    return [{"session": session, "bytes": found[session][1]}
-            for session in sorted(found, key=lambda name: (found[name][0], name))]
+                # Duplicates across a worktree and its main checkout are ambiguous.
+                found[path.stem] = (info, None if path.stem in found else path)
+    order = sorted(found, key=lambda name: (found[name][0].st_mtime_ns, name))
+    return [(name, *found[name]) for name in order]
 
 def remote_sessions(m, repo, cfg, ident, *, fetch):
     """Count committed remote snapshots, even after an interrupted local push."""
@@ -417,94 +425,181 @@ def remote_sessions(m, repo, cfg, ident, *, fetch):
     return tracked_sessions(m, repo, ident, "FETCH_HEAD")
 
 def tracked_sessions(m, repo, ident, ref):
+    """Map (session, device) to encrypted Git blobs, including all sidecars."""
     prefix = f"sessions/{ident}/"
     tree = m.git(repo, "ls-tree", "-rzl", ref, "--", prefix).stdout
-    found = set()
+    files = {}
     for record in tree.split("\0"):
         header, _, path = record.partition("\t")
         if not path.startswith(prefix):
             continue
-        session, _, filename = path[len(prefix):].partition("/")
-        device = filename.removesuffix(".jsonl.age")
+        session, _, name = path[len(prefix):].partition("/")
+        device, _, suffix = name.partition(".")
         if not (ID.fullmatch(session) and DEVICE.fullmatch(device)
-                and filename == device + ".jsonl.age"):
+                and (suffix == "jsonl.age" or re.fullmatch(r"parts/[0-9]{4}\.age", suffix))):
             continue
-        mode, kind, _, size = header.split()
+        mode, kind, oid, size = header.split()
         if mode not in ("100644", "100755") or kind != "blob" or not 0 < int(size) <= MAX_CIPHER:
             raise SessionError(f"Invalid snapshot in remote tree for {session}")
-        found.add((session, device))
-    return found
+        files.setdefault((session, device), {})[name] = oid
+    return {pair: blobs for pair, blobs in files.items() if pair[1]+".jsonl.age" in blobs}
 
-def inventory(local, remote, device):
-    missing = [item for item in local if (item["session"], device) not in remote]
-    return {"local": len(local), "remote": len({session for session, _ in remote}),
-            "pending": len(missing), "pending_sessions": missing}
+def compare_session(m, cfg, repo, ident, session, device, blobs, path, info):
+    """Compare against the fetched Git tree, never a potentially unpublished checkout."""
+    identity_path, _ = key(m, cfg)
+    stamp = fingerprint(info)
+    # Only the comparison result and metadata persist. A changed key, inode,
+    # timestamp, manifest or encrypted part invalidates the previous result.
+    cache_name = m.digest((ident+"\0"+session+"\0"+device+"\0"+str(path)).encode())
+    cache = m.safe_path(m.DATA/"session-index"/(cache_name+".json"))
+    signature = {"file": stamp, "identity": fingerprint(identity_path.stat()), "blobs": blobs}
+    if cache.is_file():
+        try:
+            old = m.read_json(cache)
+            if (isinstance(old, dict) and old.get("signature") == signature
+                    and old.get("result") in ("synced", "updated")):
+                return old["result"]
+        except (OSError, ValueError):
+            pass
 
-def session_status(m, cfg, cwd):
+    def read_blob(m, relative):
+        oid = blobs.get(relative.as_posix())
+        if not oid:
+            raise SessionError("Encrypted session part missing from Git")
+        payload = m.git(repo, "cat-file", "blob", oid, binary=True).stdout
+        if len(payload) > MAX_CIPHER or not payload.startswith(HEADER):
+            raise SessionError("Invalid encrypted Git blob")
+        return payload
+
+    _, remote = decrypt(m, cfg, Path(device+".jsonl.age"), ident, session, device, read_blob)
+    if info.st_size < len(remote):
+        raise SessionError("Local transcript is shorter than the published snapshot")
+    with m.safe_path(path).open("rb") as source:
+        if fingerprint(os.fstat(source.fileno())) != stamp:
+            raise SessionError("Transcript changed during comparison")
+        step = 1024*1024
+        view = memoryview(remote)
+        for offset in range(0, len(remote), step):
+            block = view[offset:offset+step]
+            if source.read(len(block)) != block:
+                raise SessionError("Divergent local transcript; keep existing snapshot, resume as a fork")
+    if fingerprint(path.lstat()) != stamp:
+        raise SessionError("Transcript changed during comparison")
+    result = "updated" if info.st_size > len(remote) else "synced"
+    try:
+        m.save_json(cache, {"signature": signature, "result": result})
+    except OSError:
+        pass  # An unavailable cache must not turn a verified comparison into an error.
+    return result
+
+def inventory(m, cfg, repo, ident, local, remote, confirmed=None):
+    device = cfg["sessions"]["device"]
+    counts = {"local": len(local), "remote": len({session for session, _ in remote}),
+              "new": 0, "updated": 0, "synced": 0, "unknown": 0,
+              "pending_sessions": [], "unknown_sessions": []}
+    for session, info, path in local:
+        item = {"session": session, "bytes": info.st_size}
+        try:
+            if path is None:
+                raise SessionError("Ambiguous transcript in main checkout and worktree")
+            blobs = remote.get((session, device))
+            state = "new" if blobs is None else compare_session(
+                m, cfg, repo, ident, session, device, blobs, path, info)
+        except (SessionError, m.SyncError, OSError, ValueError, KeyError) as exc:
+            state = "unknown"
+            message = str(exc) if isinstance(exc, (SessionError, m.SyncError)) else "Could not compare session"
+            counts["unknown_sessions"].append(dict(item, error=message))
+        if state in ("new", "updated"):
+            counts["pending_sessions"].append(dict(item, reason=state))
+        if confirmed is not None and state == "synced":
+            confirmed.add(session)
+        counts[state] += 1
+    counts["pending"] = counts["new"] + counts["updated"]
+    return counts
+
+def session_status(m, cfg, cwd, busy=False):
     # Preserve the old JSON fields for shell integrations, even outside a repo.
     result = dict(cfg.get("sessions", {}))
     result.setdefault("enabled", False)
     result.update(project=None, authorized=False, local=None, remote=None,
-                  pending=None, pending_sessions=None)
+                  pending=None, pending_sessions=None, new=None, updated=None,
+                  synced=None, unknown=None, unknown_sessions=None)
     try:
         root, ident = m.project(cwd, cfg)
         result["project"] = ident
-        s = authorize(cfg, ident)
+        authorize(cfg, ident)
         result["authorized"] = True
         local = local_sessions(m, root)
         result["local"] = len(local)
-        remote = remote_sessions(m, Path(cfg["clone"]).resolve(), cfg, ident, fetch=True)
-        result.update(inventory(local, remote, s["device"]))
+        if busy:
+            raise SessionError("Sync in progress. Remote counts are temporarily unavailable.")
+        repo = Path(cfg["clone"]).resolve()
+        remote = remote_sessions(m, repo, cfg, ident, fetch=True)
+        result.update(inventory(m, cfg, repo, ident, local, remote))
     except (m.SyncError, SessionError, OSError, ValueError) as exc:
         # A missing connection or unavailable project must not look like zero pending.
         result["error"] = str(exc)
+    if result["authorized"]:
+        result.update(m.session_queue.summary(m, result["project"], result.get("device")))
+    else:
+        result.update(queued=None, queue=None)
     return result
 
-def sync_all(m, cfg, repo, root, ident, dry_run):
-    device = authorize(cfg, ident)["device"]
-    local = local_sessions(m, root)
-    if not dry_run:
-        m.prepare(repo, cfg, timeout=TRANSFER_TIMEOUT)
-    remote = remote_sessions(m, repo, cfg, ident, fetch=dry_run)
-    counts = inventory(local, remote, device)
-    result = dict(counts, project=ident, device=device, dry_run=dry_run, uploaded=0,
-                  skipped=len(local)-counts["pending"], failed=0, errors=[])
-    if dry_run or not counts["pending"]:
-        return result
-    # Only retry unpushed commits for this project, device, and pending set.
-    # Inspect every commit, including intermediate versions hidden by a later diff.
+def check_queued_paths(m, repo, allowed):
+    """Only retry unpublished commits for sessions in the current batch."""
     queued = m.git(repo, "log", "-m", "--no-renames", "--no-show-signature",
                    "--name-only", "--format=", "-z", "FETCH_HEAD..HEAD").stdout
-    allowed = {f"sessions/{ident}/{row['session']}/{device}" for row in counts["pending_sessions"]}
+    prefixes = set()
     for name in queued.split("\0"):
         if not name:
             continue
         prefix = re.sub(r"(?:\.jsonl\.age|\.parts/[0-9]{4}\.age)$", "", name)
         if prefix == name or prefix not in allowed:
             raise SessionError("Unpublished commits outside this batch. Review the private clone before retrying.")
-    committed = tracked_sessions(m, repo, ident, "HEAD")
+        prefixes.add(prefix)
+    return prefixes
+
+def sync_all(m, cfg, repo, root, ident, dry_run, jobs=None, confirmed=None):
+    device = authorize(cfg, ident)["device"]
+    local = local_sessions(m, root)
+    if not dry_run:
+        m.prepare(repo, cfg, timeout=TRANSFER_TIMEOUT)
+    remote = remote_sessions(m, repo, cfg, ident, fetch=dry_run)
+    counts = inventory(m, cfg, repo, ident, local, remote, confirmed)
+    result = dict(counts, project=ident, device=device, dry_run=dry_run, uploaded=0,
+                  skipped=counts["synced"], failed=0, errors=[])
+    if dry_run:
+        return result
+    result["errors"] = list(counts["unknown_sessions"])
+    result["failed"] = len(result["errors"])
+    if not counts["pending"]:
+        return result
+    allowed = {f"sessions/{ident}/{row['session']}/{device}" for row in counts["pending_sessions"]}
+    queued = check_queued_paths(m, repo, allowed)
+    uploaded = set()
     for item in counts["pending_sessions"]:
         session = item["session"]
         try:
-            if (session, device) in committed:
-                # Validate the queued copy without rewriting its commit.
-                dest=repo/"sessions"/ident/session/(device+".jsonl.age")
-                decrypt(m, cfg, dest, ident, session, device)
-            else:
-                snapshot(m, repo, cfg, root, ident, session)
+            # snapshot validates the existing copy and only extends matching
+            # history. It reuses an identical local commit after a failed push.
+            snapshot(m, repo, cfg, root, ident, session, job=(jobs or {}).get(session))
         except SessionError as exc:
-            if (session, device) in committed:
-                raise  # A damaged queued commit must never be published.
+            if f"sessions/{ident}/{session}/{device}" in queued:
+                raise  # Never push a damaged or divergent queued copy.
             result["errors"].append({"session": session, "error": str(exc)})
             continue
-        result["uploaded"] += 1
-    if result["uploaded"]:
-        # Report post-push counts. Check that Git actually tracked the snapshots.
+        uploaded.add((session, device))
+    if uploaded:
         staged = tracked_sessions(m, repo, ident, "HEAD")
-        if len(staged - remote) != result["uploaded"]:
-            raise SessionError("Unexpected snapshot count in the private clone. Review Git status and ignore rules.")
-        m.git(repo, "push", "origin", "HEAD:refs/heads/"+cfg["branch"], timeout=TRANSFER_TIMEOUT)
-        result.update(inventory(local, staged, device))
+        changed = {pair for pair in set(staged) | set(remote)
+                   if staged.get(pair) != remote.get(pair)}
+        if changed != uploaded or not uploaded.issubset(staged):
+            raise SessionError("Unexpected snapshots in the private clone. Review Git status and ignore rules.")
+        m.push(repo, cfg, timeout=TRANSFER_TIMEOUT)
+        result["uploaded"] = len(uploaded)
+        if confirmed is not None:
+            confirmed.clear()
+        result.update(inventory(m, cfg, repo, ident, local_sessions(m, root), staged, confirmed))
     result["failed"] = len(result["errors"])
     return result
 
@@ -519,8 +614,9 @@ def register(parser):
     sub.add_parser("disable")
     for action,help_text in (
         ("allow","Authorize this project while preserving prior grants and the current key"),
+        ("flush","Process queued sessions for the current authorized project now"),
         ("status","Show configuration and project counts for local, remote and pending sessions"),
-        ("sync-all","Upload missing encrypted sessions from this device for this project only"),
+        ("sync-all","Upload new and extended sessions from this device for this project only"),
     ):
         q=sub.add_parser(action,help=help_text,description=help_text)
         q.add_argument("--cwd",default=os.getcwd(),help="Project checkout (default: current directory)")
@@ -544,13 +640,23 @@ def register(parser):
                                 help="Continue without a revision warning (compatible with 1.2.0)")
 
 def command(m,args):
-    if args.action in ("enable","disable","status","allow"):
+    if args.action=="flush":
+        return m.session_queue.flush(m,args.cwd)
+    if args.action=="status":
+        try:
+            with m.locked(1):
+                status=session_status(m, m.read_json(m.CONFIG), args.cwd)
+        except m.SyncError:
+            # The queue can be inspected during a lengthy transfer. Do not
+            # fetch or compete with the active process for FETCH_HEAD.
+            status=session_status(m, m.read_json(m.CONFIG), args.cwd, busy=True)
+        print(json.dumps(status, indent=2))
+        return
+    if args.action in ("enable","disable","allow"):
         with m.locked(3):
             cfg=m.read_json(m.CONFIG)
             s=cfg.get("sessions",{})
-            if args.action=="status":
-                s=session_status(m,cfg,args.cwd)
-            elif args.action=="allow":
+            if args.action=="allow":
                 _, ident=m.project(args.cwd,cfg)
                 s=allow_project(m,cfg,ident)
             elif args.action=="enable":
@@ -570,10 +676,12 @@ def command(m,args):
                    "allowed":sorted({m.remote_id(x) for x in args.allow})}
                 cfg["sessions"]=s
                 m.save_json(m.CONFIG,cfg)
+                m.session_queue.revoke(m,cfg)
             elif args.action=="disable":
                 s["enabled"]=False
                 cfg["sessions"]=s
                 m.save_json(m.CONFIG,cfg)
+                m.session_queue.revoke(m,cfg)
             print(json.dumps(s,indent=2))
         return
     restore=None
@@ -582,8 +690,14 @@ def command(m,args):
         root,ident=m.project(args.cwd,cfg)
         authorize(cfg,ident)
         repo=Path(cfg["clone"]).resolve()
+        jobs = {}
+        if args.action in ("sync","sync-all") and not getattr(args,"dry_run",False):
+            jobs = {job["session"]:job for job in m.session_queue.for_checkout(m, cfg, root, ident)}
         if args.action=="sync-all":
-            result=sync_all(m,cfg,repo,root,ident,getattr(args,"dry_run",False))
+            confirmed = set()
+            result=sync_all(m,cfg,repo,root,ident,getattr(args,"dry_run",False),jobs,confirmed)
+            for session in confirmed.intersection(jobs):
+                m.session_queue.finish(m,jobs[session])
             print(json.dumps(result,indent=2))
             return 3 if result["failed"] else 0
         m.prepare(repo,cfg,timeout=TRANSFER_TIMEOUT)
@@ -591,8 +705,10 @@ def command(m,args):
             print(json.dumps(entries(m,repo,ident),indent=2))
             return
         if args.action=="sync":
-            result=snapshot(m,repo,cfg,root,ident,args.session)
-            m.git(repo,"push","origin","HEAD:refs/heads/"+cfg["branch"],timeout=TRANSFER_TIMEOUT)
+            result=snapshot(m,repo,cfg,root,ident,args.session,job=jobs.get(args.session))
+            m.push(repo, cfg, timeout=TRANSFER_TIMEOUT)
+            if args.session in jobs:
+                m.session_queue.finish(m,jobs[args.session])
             print(json.dumps(result,indent=2))
             return
         if getattr(args, "latest", False):
