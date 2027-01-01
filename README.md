@@ -505,7 +505,7 @@ memory-sync sessions sync UUID
 
 Automatic and manual uploads support transcripts up to **512 MiB** before compression. For transcripts over **16 MiB**, the [background queue](#background-queue-and-retries) combines closely spaced updates to reduce CPU usage, network traffic, and Git history growth. If the file exceeds 512 MiB, keep it intact and start a new conversation for future work.
 
-The plugin compresses large transcripts with gzip, divides the compressed stream into blocks of up to 16 MiB, and encrypts each block with age. The encrypted manifest records the order and checksums of any additional blocks. Each update publishes a complete encrypted snapshot, so a long-running conversation can consume substantial disk space and bandwidth. Use the usual `resume` or `restore` command on the other computer. The plugin handles reassembly and decompression.
+The plugin compresses large transcripts with gzip, divides the compressed stream into blocks of up to 16 MiB, and encrypts each block with age. The encrypted manifest records the order and checksums of any additional blocks. When a conversation only grows, the blocks before the new text usually stay identical and keep their existing encrypted files. Each update still publishes a new manifest, which carries the first block, and the blocks at the end that changed, so a long-running conversation can consume substantial disk space and bandwidth. Use the usual `resume` or `restore` command on the other computer. The plugin handles reassembly and decompression.
 
 ### 6. Verify a round trip
 
