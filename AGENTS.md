@@ -19,7 +19,7 @@ Claude Code plugin `memory-sync` (local marketplace `local-memory-sync`). Its ho
 ```bash
 python3 -B -m unittest discover -s tests                      # full suite, about 20 s
 python3 -B -m unittest discover -s tests -p 'test_queue.py'   # one module
-node scripts/sync-agent-assets.mjs --check                    # agent guidance drift check (this repo has no CI)
+node scripts/sync-agent-assets.mjs --check                    # agent guidance drift check (the release workflow runs it too)
 ```
 
 `-B` keeps `__pycache__` out of the tree; the repository has no `.gitignore`. One integration test uses real encryption and is skipped unless `age` and `age-keygen` are installed.
@@ -37,7 +37,8 @@ node scripts/sync-agent-assets.mjs --check                    # agent guidance d
 - **Transcripts are only ever published encrypted.** `seal()` verifies the encrypt/decrypt round trip, snapshots are append-only per device, divergent history is refused, and files under `~/.claude/projects/` are never modified.
 - **`session_sync` and `session_queue` take the `memory_sync` module as their `m` argument** instead of importing it. Tests rely on that to patch `m.DATA` and `m.CONFIG`.
 - **Tests** build on `GitIntegration` from `tests/test_sync.py`: a temporary bare remote and two client clones. `fake_age` is a test double, not encryption.
-- **Version bumps** change four files together: `plugins/memory-sync/.claude-plugin/plugin.json`, the `version` command in `memory_sync.py`, the final message in `install.sh`, and `README.md` (title, "New in" note, download links).
+- **Version bumps** change these files together: `plugins/memory-sync/.claude-plugin/plugin.json`, the `version` command in `memory_sync.py`, the final message in `install.sh`, `README.md` (title, "New in" note, download links), and `RUNBOOK.md` and `RUNBOOK.es.md` (documented release, version checks, download links).
+- **Releases:** push the tag `vX.Y.Z` on the `main` commit that carries that version. `.github/workflows/release-draft.yml` checks that the tag matches the plugin version, runs the tests, builds `claude-memory-sync-X.Y.Z.zip` from the tagged commit and drafts the release with notes generated from what was merged since the previous one. Review the draft and publish it.
 - **Docs:** update `README.md` in the same change whenever CLI flags, limits, timeouts or documented behaviour change.
 - **Branches:** branch off `main` as `feature/<name-of-the-task>`, `fix/<name-of-the-task>` or `chore/<name-of-the-task>`, in lower case with `-` between words.
 - **Commits:** Conventional Commits, for example `feat: reuse unchanged encrypted parts when a large session grows`. Older history written without a type prefix is not the convention.
