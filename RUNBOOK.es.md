@@ -1,10 +1,10 @@
 # Claude Memory Sync · Guía de operación
 
-[English](RUNBOOK.md) · [README](README.md) · [Versión documentada](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.2.4-rc.1)
+[English](RUNBOOK.md) · [README](README.md) · [Versión documentada](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.0)
 
-**Ubuntu y macOS · 1.2.4-rc.1.** Esta versión candidata incorpora los patrones de reglas. La versión estable 1.2.3 solo admite nombres individuales. Ejecutá los comandos en una terminal, salvo los que empiezan con `/`, que van dentro de Claude Code.
+**Ubuntu y macOS · 1.3.0.** Esta versión permite guardar decisiones de revisión y recuperar las de conversaciones anteriores. La captura viene desactivada. Ejecutá los comandos en una terminal, salvo los que empiezan con `/`, que van dentro de Claude Code.
 
-[Reglas globales](#reglas-globales) · [Cambiar de equipo](#cambiar-de-equipo) · [Actualizar](#actualizar) · [Instalar](#instalar) · [Activar sesiones](#activar-sesiones) · [Verificar](#verificar) · [Resolver errores](#resolver-errores)
+[Reglas globales](#reglas-globales) · [Decisiones de revisión](#decisiones-de-revisión) · [Cambiar de equipo](#cambiar-de-equipo) · [Actualizar](#actualizar) · [Instalar](#instalar) · [Activar sesiones](#activar-sesiones) · [Verificar](#verificar) · [Resolver errores](#resolver-errores)
 
 ## Uso diario
 
@@ -14,6 +14,9 @@
 | Ver permisos y coincidencias locales | Cualquier carpeta | `memory-sync rules status` |
 | Sincronizar `MEMORY.md` y demás notas | Dentro del proyecto | `memory-sync sync` |
 | Sincronizar notas de los proyectos detectados | Cualquier carpeta | `memory-sync sync-all` |
+| Revisar decisiones pendientes | Proyecto de origen | `memory-sync learning list` |
+| Procesar decisiones nuevas y reintentar la sincronización | Proyecto de origen | `memory-sync learning sync` |
+| Buscar decisiones anteriores sin guardarlas | Proyecto de origen | `memory-sync learning backfill --dry-run` |
 | Ver conversaciones pendientes | Dentro del proyecto | `memory-sync sessions status` |
 | Revisar conversaciones antiguas antes de subirlas | Proyecto de origen | `memory-sync sessions sync-all --dry-run` |
 | Procesar la cola sin esperar | Proyecto de origen | `memory-sync sessions flush` |
@@ -85,6 +88,68 @@ git -C "$R" hash-object --no-filters "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/rules/
 git -C "$R" rev-parse --verify "origin/main:global/rules/$name"
 ```
 
+## Decisiones de revisión
+
+**Elegí qué puede salir de tu equipo.** El plugin lee tus mensajes locales de Claude Code. Las decisiones aceptadas se guardan en Markdown **en texto plano** en el repo privado, incluso si desactivaste el envío de sesiones cifradas. Las reglas globales pueden afectar a todos los proyectos. Autorizá solo archivos propios y revisá el contenido antes de compartir información sensible.
+
+### Activar la captura
+
+Primero [actualizá el plugin](#actualizar) en cada equipo. Dentro del proyecto de trabajo donde usás Claude, elegí **un** comando. Repetilo en el otro equipo si también querés capturar decisiones ahí.
+
+| Modo | Comando |
+| --- | --- |
+| Revisar todo antes de guardar en este proyecto | `memory-sync learning enable --review-only` |
+| Guardar automáticamente decisiones claras del proyecto y revisar las globales | `memory-sync learning enable` |
+| Guardar automáticamente decisiones claras de proyecto y globales en todos los proyectos autorizados | `memory-sync learning enable --authorize-all --auto-global` |
+
+```bash
+git remote get-url origin
+memory-sync learning status
+memory-sync rules status
+```
+
+Usar `--authorize-all` reemplaza la configuración de captura por proyecto e incluye proyectos futuros que cumplan los requisitos. Aplicá después las excepciones por proyecto. Protegé los pendientes y el historial local.
+
+Para archivos globales, verificá que ambos equipos tengan el permiso por nombre o el [patrón FN](#reglas-globales). Si figura `"fn-*.md": "both"`, los nuevos `fn-learned-<tema>.md` ya están incluidos salvo exclusiones. Si tenías una regla propia que le pedía a Claude anotar decisiones, revisala para evitar duplicados.
+
+### Guardar una decisión
+
+Mandá uno de estos ejemplos como **mensaje tuyo en Claude Code**, en una sola línea. Mantené el mismo tema si cambia la decisión.
+
+```text
+Decision [project:pagination]: Use cursors | Why: Stable ordering | Ref: PR #42
+Decisión [global:reviews]: Escribir los comentarios en inglés | Motivo: Consistencia | Ref: PR #42
+```
+
+El primero va a `review-pagination.md` en la memoria del proyecto, con un enlace desde `MEMORY.md`. El segundo va a `~/.claude/rules/fn-learned-reviews.md` tras la aprobación o la captura automática autorizada. Para habilitar solo ese nombre, usá `memory-sync rules allow fn-learned-reviews.md` en ambos equipos. Reiniciá Claude para recargar las reglas.
+
+Esperá a que termine el turno. Los hooks existentes `Stop` y `SessionEnd` inician el procesamiento en segundo plano. Consultá `memory-sync learning list` y `memory-sync learning history` en origen. Verificá el proyecto en destino con `memory-sync sync` y las [reglas globales en GitHub](#ver-lo-que-llegó-a-github). Para reintentar manualmente, ejecutá `memory-sync learning sync` en el proyecto de origen. También sincroniza las demás notas y reglas autorizadas. Que figure `accepted` en el historial local no confirma que llegó a GitHub.
+
+### Recuperar decisiones anteriores
+
+Una vez activada la captura, hacé la prueba en el equipo que conserva las conversaciones locales. El comando lee el historial del proyecto actual, incluidos los turnos anteriores a la activación. Las copias cifradas en GitHub por sí solas no alcanzan.
+
+```bash
+memory-sync learning backfill --dry-run
+```
+
+Para una sola conversación, agregá `--session UUID` con su identificador real. Para todos los proyectos detectados con captura habilitada, usá `memory-sync learning backfill --all --dry-run`. Revisá los proyectos y los contadores `added`, `duplicates` y `failed`. Después usá el mismo alcance sin `--dry-run`. Para el proyecto actual, ejecutá estos comandos.
+
+```bash
+memory-sync learning backfill
+memory-sync learning list
+```
+
+**El backfill deja los resultados pendientes de aprobación local, incluso en modo automático.** Desde cada proyecto de origen, revisá el texto, el alcance y las reglas vigentes. Cuando haga falta intervenir, fijate en los campos `hold` y `replaces`. Elegí una acción y reemplazá los identificadores por los reales.
+
+| Acción | Comando |
+| --- | --- |
+| Guardar y compartir | `memory-sync learning approve ID` |
+| Reemplazar una decisión distinta sobre el mismo tema | `memory-sync learning approve ID --replace OLD_ID` |
+| Descartar | `memory-sync learning reject ID` |
+
+Para detener futuras capturas, ejecutá `memory-sync learning disable` en cada equipo. La sincronización normal de memorias y reglas sigue activa. Se conservan los archivos y el historial Git. Para corregir una decisión, escribí la nueva con el mismo tema y revisá ambas versiones.
+
 ## Cambiar de equipo
 
 **Origen.** Para pasar una conversación, las sesiones deben estar [habilitadas en ambos equipos](#activar-sesiones). Esperá que Claude termine de responder. Desde el proyecto de trabajo, verificá el remoto y procesá lo que quede en cola.
@@ -123,7 +188,7 @@ Hasta 16 MiB se intenta la subida al terminar el turno. Por encima de 16 y hasta
 
 ## Actualizar
 
-Cerrá Claude después de completar las transferencias. Si ya tenés el repo público clonado en `~/git/claude-memory-sync`, usá este bloque en cada equipo para seguir `main`. Si ves cambios locales, revisalos antes de continuar. Para reproducir exactamente la candidata, usá el [ZIP de la versión](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.4-rc.1/claude-memory-sync-1.2.4-rc.1.zip) en una carpeta nueva y ejecutá desde `bash install.sh --upgrade` en adelante.
+Cerrá Claude después de completar las transferencias. Si ya tenés el repo público clonado en `~/git/claude-memory-sync`, usá este bloque en cada equipo para seguir `main`. Si ves cambios locales, revisalos antes de continuar. Para instalar específicamente la versión 1.3.0, usá el [ZIP de la versión](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.0/claude-memory-sync-1.3.0.zip) en una carpeta nueva y ejecutá desde `bash install.sh --upgrade` en adelante.
 
 ```bash
 cd "$HOME/git/claude-memory-sync" &&
@@ -229,6 +294,7 @@ Probá con datos descartables. Usá A como origen y B como destino. Luego invert
 | Reglas automáticas | Con `both` en A y B, creá una regla nueva `fn-prueba.md` con un comentario inocuo en A. Completá un turno y abrí una sesión nueva en B después de la subida. | La regla aparece en B. Reiniciá Claude para cargarla. Compará el contenido con GitHub. |
 | Notas | En un proyecto de prueba pedí que Claude guarde una marca única en memoria nativa. Verificá su ubicación con `/memory`. | El archivo llega al mismo proyecto en B. No aparece en un repo diferente. |
 | Sesión | En A decile una segunda marca sin guardarla en memoria. Esperá la subida automática. En B ejecutá `memory-sync sessions resume --latest` y preguntá por ella sin leer archivos. | Recupera la marca en una sesión nueva. Probá otro turno de vuelta a A. |
+| Decisiones de revisión | En un proyecto de prueba en A, activá la revisión manual. Mandá el ejemplo de paginación y verificá la lista de pendientes. Aprobalo y abrí el mismo proyecto en B. | La nota se comparte recién al aprobarla. Repetir el backfill no la duplica. |
 | Quality Layer | Compará `claude plugin list`, `/hooks` y el contenido de una regla administrada por Quality Layer antes y después. Ejecutá tu revisión habitual en una sesión nueva y otra retomada. | Siguen activos los controles anteriores y no aparecen reglas ajenas en el repo privado. |
 
 Para probar los hooks, evitá `sync` y `flush` durante la prueba. Para probar la descarga automática, inspeccioná primero el clon local en B sin ejecutar comandos que consulten GitHub. El plugin no copia la configuración interna de Quality Layer. `resume` inicia el ejecutable `claude` disponible en la terminal. Verificá los controles que dependan de tu lanzador habitual.
@@ -237,7 +303,8 @@ Para probar los hooks, evitá `sync` y `flush` durante la prueba. Para probar la
 
 | Síntoma | Qué hacer |
 | --- | --- |
-| `Another memory sync is running` | Dejá terminar la transferencia. Los comandos manuales de reglas esperan hasta 120 s en la candidata y 3 s en 1.2.3. Consultá `memory-sync rules status` y reintentá el comando que falló. No borres `sync.lock`. |
+| No aparece la decisión | Verificá el proyecto y la activación con `memory-sync learning status`. Revisá los pendientes y los permisos globales. Los patrones en inglés y español pueden omitir decisiones implícitas. Repetí la decisión en [formato explícito](#guardar-una-decisión). Las respuestas del asistente, las salidas de herramientas y un sí suelto no alcanzan. |
+| `Another memory sync is running` | Dejá terminar la transferencia. Los comandos manuales de reglas esperan hasta 120 s. Consultá `memory-sync rules status` y reintentá el comando que falló. No borres `sync.lock`. |
 | `command not found: memory-sync` | Agregá `export PATH="$HOME/.local/bin:$PATH"` a `~/.bashrc` o `~/.zshrc`. Abrí una terminal nueva. Para diagnosticar el wrapper, usá el bloque siguiente. |
 | `memory_sync.py` buscado en `~/.local/bin` | Revisá `type -a memory-sync` y `ls -l "$HOME/.local/bin/memory-sync"`. Guardá una copia del enlace o wrapper roto y sacalo de esa ruta antes de repetir la actualización. El instalador conserva wrappers personalizados. |
 | `Permission denied (publickey)` o destino vacío | Revisá la clave SSH de GitHub, los permisos del repo privado y que exista un primer commit. Subí a GitHub solo la clave SSH **pública**. |
@@ -274,6 +341,6 @@ Cuando falta una regla previamente sincronizada en un lado, se informa un confli
 
 ### Detener la sincronización
 
-En cada equipo, procesá primero las colas que quieras conservar. `memory-sync sessions disable` cancela los trabajos restantes de sesiones. Para retirar el plugin, ejecutá `bash uninstall.sh` desde su código fuente. Conserva clon, configuración, copias locales e historial. No borres la clave si necesitás recuperar conversaciones.
+En cada equipo, procesá primero las colas que quieras conservar. Si activaste la captura, ejecutá `memory-sync learning disable`. `memory-sync sessions disable` cancela los trabajos restantes de sesiones. Para retirar el plugin, ejecutá `bash uninstall.sh` desde su código fuente. Conserva clon, configuración, copias locales e historial. No borres la clave si necesitás recuperar conversaciones.
 
 [Referencia de comandos](README.md) · [Plugins de Claude Code](https://code.claude.com/docs/en/plugins/install) · [Hooks](https://code.claude.com/docs/en/hooks) · [SSH con GitHub](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/testing-your-ssh-connection) · [age](https://github.com/FiloSottile/age)
