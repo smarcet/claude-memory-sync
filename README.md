@@ -2,9 +2,13 @@
 
 Keep Claude Code's native project memory, selected global rules, and optional encrypted session transcripts in sync between Ubuntu and macOS. The plugin uses a private GitHub repository and Claude Code hooks. It runs locally without an MCP server, embeddings, or a separate AI model.
 
+**Operations runbook** · [English](RUNBOOK.md) · [Español](RUNBOOK.es.md)
+
+For daily commands, computer handoffs, and recovery steps, open the runbook. This README covers configuration and reference details.
+
 [Install](#install-on-each-machine) · [Upgrade](#upgrade-an-existing-installation) · [Automatic uploads](#how-automatic-sync-works) · [Share global rules](#share-global-rules) · [Set up encrypted sessions](#set-up-encrypted-sessions) · [Read session counts](#read-the-session-counts) · [Upload existing conversations](#5-upload-existing-conversations) · [Resolve conflicts](#resolve-memory-conflicts) · [Check Quality Layer](#check-compatibility-with-quality-layer)
 
-**Local preview based on 1.2.3.** Enable [automatic discovery of FN rules](#automatically-discover-fn-rules) once per computer. Rule updates wait up to two minutes for a busy sync. The Claude hook definitions and their wait times stay unchanged.
+**[1.2.4-rc.1](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.2.4-rc.1) is a release candidate.** [1.2.3](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.2.3) is the latest stable release and supports individual rule filenames only. Enable [automatic discovery of FN rules](#automatically-discover-fn-rules) once per computer. Rule updates wait up to two minutes for a busy sync. The Claude hook definitions and their wait times stay unchanged.
 
 ## Quick start on two computers
 
@@ -63,7 +67,7 @@ The plugin does not sync project source files, uncommitted changes, Claude setti
 
 ## Install on each machine
 
-Extract the supplied 1.2.4-rc.1 ZIP and open the `claude-memory-sync-1.2.4-rc.1` directory that contains `install.sh`.
+Extract the [1.2.4-rc.1 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.4-rc.1/claude-memory-sync-1.2.4-rc.1.zip) and open the `claude-memory-sync-1.2.4-rc.1` directory that contains `install.sh`.
 
 In the commands below, replace `YOUR_USER/claude-memory` with your **private storage repository** and `ORG/PROJECT` with a **work project**. Set `--root` to the directory that contains your local Git projects. Repeat `--root` if you keep projects in multiple directories.
 
@@ -112,7 +116,7 @@ bash "$CLI" version
 
 ## Upgrade an existing installation
 
-On each machine, wait for the latest sync to finish and close Claude Code. Extract the supplied 1.2.4-rc.1 ZIP into a fresh directory. Run these commands from the directory containing `install.sh`.
+On each machine, wait for the latest sync to finish and close Claude Code. Extract the [1.2.4-rc.1 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.4-rc.1/claude-memory-sync-1.2.4-rc.1.zip) into a fresh directory. Run these commands from the directory containing `install.sh`.
 
 ```bash
 bash install.sh --upgrade
@@ -259,6 +263,8 @@ You can also edit the copies to match and sync again. If concurrent pushes cause
 The default data directory is `~/.local/share/claude-memory-sync/`. If you set `CLAUDE_MEMORY_SYNC_HOME`, adjust the paths in this guide and make sure the variable is available to Claude Code.
 
 ## Share global rules
+
+Run `memory-sync rules sync` from any directory to exchange authorized rules. Check the [runbook](RUNBOOK.md) for verification steps.
 
 Each machine starts with an empty list of authorized rules. Choose only files you own and are allowed to share. Leave rules managed by Quality Layer or other tools out of this list.
 
@@ -491,7 +497,7 @@ memory-sync sessions status
 memory-sync sessions list
 ```
 
-`memory-sync sessions sync-all` handles **one authorized project**. It looks for top-level `UUID.jsonl` transcripts, skips symbolic links and nested files such as subagent logs, and ignores filenames that are not session UUIDs. It publishes new transcripts and append-only updates from this device, starting with the oldest file modification time. It skips matching copies and preserves remote history if a transcript disappears, shrinks, or diverges. Each upload records the project's current commit. A new upload can change which conversation [`--latest` selects](#4-choose-a-conversation).
+`memory-sync sessions sync-all` handles **one authorized project**. It looks for top-level `UUID.jsonl` transcripts, skips symbolic links and nested files such as subagent logs, and ignores filenames that are not session UUIDs. It publishes new transcripts and append-only updates from this device, starting with the oldest file modification time. It skips matching copies and preserves remote history if a transcript disappears, shrinks, or diverges. For queued uploads, the plugin keeps the project revision recorded by the hook. Otherwise, it records the current project commit. A new upload can change which conversation [`--latest` selects](#4-choose-a-conversation).
 
 The summary reports `uploaded`, `skipped`, and `failed`. After a successful push, check both `pending` and `unknown` for remaining work. A partial failure returns a nonzero exit code. If a file was still being written, wait for the turn to complete and rerun the command. If a conversation diverged, keep both copies and resume the desired snapshot as a fork. Check `~/.local/share/claude-memory-sync/sync.log` for details.
 
