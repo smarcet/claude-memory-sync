@@ -1,4 +1,4 @@
-# Claude Memory Sync 1.3.0
+# Claude Memory Sync 1.3.1
 
 Keep Claude Code's native project memory, selected global rules, and optional encrypted session transcripts in sync between Ubuntu and macOS. The plugin uses a private GitHub repository and Claude Code hooks. It runs locally without an MCP server, embeddings, or a separate AI model.
 
@@ -6,13 +6,60 @@ Keep Claude Code's native project memory, selected global rules, and optional en
 
 For daily commands, computer handoffs, and recovery steps, open the runbook. This README covers configuration and reference details.
 
-[Install](#install-on-each-machine) · [Upgrade](#upgrade-an-existing-installation) · [Automatic uploads](#how-automatic-sync-works) · [Share global rules](#share-global-rules) · [Capture review decisions](#capture-review-decisions) · [Set up encrypted sessions](#set-up-encrypted-sessions) · [Read session counts](#read-the-session-counts) · [Upload existing conversations](#5-upload-existing-conversations) · [Resolve conflicts](#resolve-memory-conflicts) · [Check Quality Layer](#check-compatibility-with-quality-layer)
+[Install](#install-on-each-machine) · [Upgrade](#upgrade-an-existing-installation) · [Sync everything](#sync-everything-you-authorized) · [Automatic uploads](#how-automatic-sync-works) · [Share global rules](#share-global-rules) · [Capture review decisions](#capture-review-decisions) · [Set up encrypted sessions](#set-up-encrypted-sessions) · [Read session counts](#read-the-session-counts) · [Upload existing conversations](#5-upload-existing-conversations) · [Resolve conflicts](#resolve-memory-conflicts) · [Check Quality Layer](#check-compatibility-with-quality-layer)
 
-**New in [1.3.0](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.0)** — [Capture decisions](#capture-review-decisions) during Claude Code reviews and recover older ones with a local backfill. Capture starts **off**. You can also [discover new `fn-*.md` rules](#automatically-discover-fn-rules) automatically. Upgrading keeps existing permissions and hook definitions.
+**New in [1.3.1](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.1)** — Run `memory-sync sync-all` from any directory to sync everything you authorized on this computer. It includes eligible global rules, so a separate `rules sync` is unnecessary. Existing permissions, encrypted session keys and Claude Code hooks stay in place.
+
+**Upgrading from 1.3.0 or earlier?** Check [what the command will cover](#sync-everything-you-authorized) before running it. If you enabled session sync, the command can upload older conversations you have never reopened. For the previous project Markdown scope, use `memory-sync sync-all --memory-only`.
+
+## Sync everything you authorized
+
+On Ubuntu or macOS, finish active turns and check the current machine's configuration. If you use a custom Claude profile, select it with the same `CLAUDE_CONFIG_DIR` you use to launch Claude.
+
+```bash
+memory-sync version
+memory-sync status
+memory-sync rules status
+memory-sync sync-all --dry-run
+```
+
+The preview inventories eligible local data and compares authorized sessions with the remote. When comparing sessions, it may fetch Git objects and update comparison caches. It leaves notes, rules, the learning history and queue untouched and uploads nothing. It does not simulate Markdown merges, extract decisions or guarantee that every pending conversation will pass validation. To inspect individual conversations, use `memory-sync sessions sync-all --dry-run` in the relevant checkout.
+
+If the scope is correct, run the command below on the sending computer. Preview and repeat on the receiving computer. **Both computers can publish local changes.** Each uses its own grants.
+
+```bash
+memory-sync sync-all
+```
+
+| Scope | What runs |
+| --- | --- |
+| [Project memory](#manage-project-memory) | Exchanges native Markdown for eligible checkouts discovered under configured roots. The private destination and excluded projects are skipped. |
+| [Global rules](#share-global-rules) | Processes existing authorized rules in one shared pass, even with no eligible checkout. Explicit exclusions still apply. Restart Claude to load newly received rules. |
+| [Review decisions](#capture-review-decisions) | Accepted notes and rules travel with their Markdown. Where learning is enabled, the plugin catches up on eligible turns since activation under the existing review policy. Publishing a new decision can trigger another sync of its scope. Pending decisions stay local. [Historical backfill](#recover-older-decisions) remains a separate operation. |
+| [Encrypted sessions](#5-upload-existing-conversations) | For projects with session permission, uploads new and extended local transcripts up to 512 MiB, including older ones. Retries queued work for this Claude profile and removes confirmed jobs only. It never resumes or restores a session automatically. |
+
+The command does not grant access, enable features or install new hooks. Use the [runbook](RUNBOOK.md#sync-everything) to check the result on both machines.
+
+### Read the combined result
+
+The command prints one JSON object. Scripts that consumed one line per project in previous versions should read `projects` instead. Check `ok`, `dry_run` and `memory_only`, then review `summary`. Use `global`, `projects` and `errors` to investigate individual results.
+
+| Summary fields | How to read them |
+| --- | --- |
+| `projects`, `skipped` | Checkouts included and candidates skipped. A missing or unusable `origin`, exclusion or destination clone can explain a skip. |
+| `memory_changes`, `rule_changes` | Markdown changes can go in either direction. Zero can mean the files already match. |
+| `sessions_uploaded`, `sessions_pending`, `queued` | Check the sending computer for unconfirmed work. A queued session can also be pending. |
+| `sessions_unchecked` | Number of authorized checkouts without a complete session comparison. Check `errors` before relying on a zero pending count. |
+| `learning_pending` | Review these decisions with `memory-sync learning list` in their source projects. Running sync again does not approve them. |
+| `conflicts`, `errors` | Inspect the affected files and projects before retrying. |
+
+During preview, check `global.local` and each project’s `memory.local` and `sessions.local` where available. These are local counts. After an error, incomplete counts can be zero even when work remains.
+
+Exit code `0` means the requested operation succeeded. A successful preview has not uploaded anything. Code `3` means the operation was incomplete or encountered a conflict. Changes in other scopes may already have reached GitHub. Code `1` indicates an error such as invalid setup. Follow the [recovery steps](RUNBOOK.md#troubleshoot) and rerun the command after addressing the cause.
 
 ## Quick start on two computers
 
-Start with the same Git project checked out on both computers. Each checkout must be eligible for memory sync. If you have never enabled session sync, [set up encrypted sessions](#set-up-encrypted-sessions) first. Transcripts can contain secrets, source code, and customer data. Only authorize projects you are permitted to share.
+To transfer sessions for one project, start with the same Git project checked out on both computers. Each checkout must be eligible for memory sync. If you have never enabled session sync, [set up encrypted sessions](#set-up-encrypted-sessions) first. Transcripts can contain secrets, source code, and customer data. Only authorize projects you are permitted to share.
 
 **On the computer with your conversations**, finish active turns and run these commands in the project directory. The first command authorizes the plugin to upload transcripts automatically as you use that project.
 
@@ -66,7 +113,7 @@ The plugin does not sync project source files, uncommitted changes, Claude setti
 
 ## Install on each machine
 
-Extract the [1.3.0 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.0/claude-memory-sync-1.3.0.zip) and open the `claude-memory-sync-1.3.0` directory that contains `install.sh`.
+Extract the [1.3.1 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.1/claude-memory-sync-1.3.1.zip) and open the `claude-memory-sync-1.3.1` directory that contains `install.sh`.
 
 In the commands below, replace `YOUR_USER/claude-memory` with your **private storage repository** and `ORG/PROJECT` with a **work project**. Set `--root` to the directory that contains your local Git projects. Repeat `--root` if you keep projects in multiple directories.
 
@@ -115,7 +162,7 @@ bash "$CLI" version
 
 ## Upgrade an existing installation
 
-On each machine, wait for the latest sync to finish and close Claude Code. Extract the [1.3.0 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.0/claude-memory-sync-1.3.0.zip) into a fresh directory. Run these commands from the directory containing `install.sh`.
+On each machine, wait for the latest sync to finish and close Claude Code. Extract the [1.3.1 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.1/claude-memory-sync-1.3.1.zip) into a fresh directory. Run these commands from the directory containing `install.sh`.
 
 ```bash
 bash install.sh --upgrade
@@ -123,9 +170,9 @@ memory-sync version
 claude plugin list
 ```
 
-Confirm that the CLI and installed plugin both report **1.3.0**, then restart Claude Code. Versions before 1.2.2 cannot restore transcripts larger than 16 MiB.
+Confirm that the CLI and installed plugin both report **1.3.1**, then restart Claude Code. Review scheduled commands and aliases using `sync-all`. Switch them to `sync-all --memory-only` if you want to keep the previous scope. Versions before 1.2.2 cannot restore transcripts larger than 16 MiB.
 
-To capture review decisions, [enable learning](#capture-review-decisions) separately on each computer. The upgrade keeps the marketplace, private clone, project roots, rules, session permissions, device identity, and hook definitions. If sessions already work, keep your existing key and skip `init` and `sessions enable`. To add a new project, run `memory-sync sessions allow` inside its checkout on each computer.
+If you want to start capturing review decisions, [enable learning](#capture-review-decisions) separately on each computer. Existing learning settings carry over. The upgrade keeps the marketplace, private clone, project roots, rules, session permissions, device identity, and hook definitions. If sessions already work, keep your existing key and skip `init` and `sessions enable`. To add a new project, run `memory-sync sessions allow` inside its checkout on each computer.
 
 **Upgrading from 1.2.2** enables automatic uploads of large transcripts in projects you already authorized. Review your session permissions before resuming work, especially if you authorized all projects. Older conversations that you have not reopened can be [synced in bulk](#5-upload-existing-conversations).
 
@@ -205,14 +252,13 @@ By default, the plugin syncs each project as you open it. Before syncing existin
 find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -type f -path '*/memory/*.md'
 ```
 
-To inspect the configuration and sync memory across the configured roots, run the following commands. Sync works in both directions and can publish local files.
+To exchange only project Markdown across configured roots, use `--memory-only`. It includes previously accepted project notes. It skips global rule discovery, learning scans and session processing. If the private clone has unpublished commits outside this scope, the command refuses to push. [Review those commits](#security-and-troubleshooting) before retrying.
 
 ```bash
-memory-sync status
-memory-sync sync-all
+memory-sync sync-all --memory-only --dry-run
 ```
 
-`memory-sync sync-all` syncs Markdown memory across eligible projects. For one project's memory, use `memory-sync sync`. To upload historical conversations for just the current project, use [`memory-sync sessions sync-all`](#5-upload-existing-conversations).
+After reviewing the scope, run `memory-sync sync-all --memory-only`. For all authorized data, see [the unified command](#sync-everything-you-authorized).
 
 ### Change project access
 
@@ -265,7 +311,7 @@ The default data directory is `~/.local/share/claude-memory-sync/`. If you set `
 
 ## Share global rules
 
-Run `memory-sync rules sync` from any directory to exchange authorized rules. Check the [runbook](RUNBOOK.md) for verification steps.
+Run `memory-sync rules sync` from any directory to exchange just the authorized rules. A full `memory-sync sync-all` already includes this step. Check the [runbook](RUNBOOK.md) for verification steps.
 
 Each machine starts with an empty list of authorized rules. Choose only files you own and are allowed to share. Leave rules managed by Quality Layer or other tools out of this list.
 
@@ -283,7 +329,7 @@ memory-sync rules sync
 
 This authorizes **current and future local matches** in the top level of the configured rules directory. After `fn-`, use 1 to 117 lowercase ASCII letters, digits, hyphens or underscores, then `.md`. Other patterns, including `*.md`, are refused. Check that only your own files use this prefix. The plugin cannot identify who owns a file. Rules are plaintext in the private repository. You can exclude a filename before authorizing the pattern.
 
-Discovery runs during the next successful Claude Code sync hook or `memory-sync rules sync`. There is no background file watcher. If a new file is created while Claude is closed, it waits for the next sync. The default pattern discovers local filenames. Matching files already present locally still sync in both directions, with conflict detection. New names that only exist remotely are left alone.
+Discovery runs during the next successful Claude Code sync hook, `memory-sync sync-all` or `memory-sync rules sync`. There is no background file watcher. If a new file is created while Claude is closed, it waits for the next sync. The default pattern discovers local filenames. Matching files already present locally still sync in both directions, with conflict detection. New names that only exist remotely are left alone.
 
 To receive future matching rules automatically, use the following option on each receiving computer that trusts instructions from **all writers to the private repository**. This also enables local discovery. Restart Claude to load imported rules.
 
@@ -559,7 +605,7 @@ Keep temporary copies outside Git. An abrupt exit can leave files in `~/.local/s
 
 ### 5. Upload existing conversations
 
-For Markdown memory such as `MEMORY.md`, use [`memory-sync sync`](#sync-existing-memory-for-one-project) for the current project or [`memory-sync sync-all`](#sync-memory-across-multiple-projects) for eligible projects across your configured roots.
+For Markdown memory such as `MEMORY.md`, use [`memory-sync sync`](#sync-existing-memory-for-one-project) for the current project or [`memory-sync sync-all --memory-only`](#sync-memory-across-multiple-projects) for eligible projects across your configured roots.
 
 The automatic hooks sync authorized conversations as you use them. To include older conversations and changes made before this upgrade, run the following commands on the computer that has the transcripts. Finish active turns and let the last background sync complete first.
 
@@ -630,7 +676,7 @@ Disabling sessions clears the local session queue and leaves memory and rule per
 4. On the second machine, authorize the same filename and run the same sync command. Verify the contents, edit the test rule, sync again, and confirm the change on the first machine.
 5. If you use session sync, choose a test project with harmless transcripts that you intend to authorize on this machine. Record `git status --short`, then run `memory-sync sessions allow`, `memory-sync sessions status`, and `memory-sync sessions sync-all --dry-run`. Verify the project and pending count before trying a real upload. [Test a round trip](#6-verify-a-round-trip) with a queued conversation if one is available.
 6. In a disposable project, enable review-only mode and send a [sample decision](#state-the-decision). Verify it appears in `memory-sync learning list` and stays out of the shared Markdown until approval. Approve it, verify the note on the second machine and compare the Quality Layer files with your baseline.
-7. Compare the hooks with your earlier list. Run your usual Quality Layer review in a new session and a resumed one. Check that its review decisions still appear, its rules and settings are unchanged, and the plugin leaves no new files in your project.
+7. In a test setup where every grant is safe to exercise, run `memory-sync sync-all --dry-run` and then `memory-sync sync-all` outside any Git project. Check the summary and confirm the test rule and note reached the second machine. Compare the hooks with your earlier list. Run your usual Quality Layer review in a new session and a resumed one. Check that its review decisions still appear, its rules and settings are unchanged, and the plugin leaves no new files in your project.
 8. Run `memory-sync rules exclude memory-sync-smoke.md` on both machines. Excluding the filename preserves the local files and Git history.
 
 The queue runs through Claude Memory Sync's existing hooks. Its worker processes authorized session uploads and leaves Quality Layer settings, hooks, and rules alone. The plugin does not manage Quality Layer's planning or review workflow. Compatibility depends on your launcher, plugin policies, and rules. The plugin cannot detect who owns a rule or whether two instructions conflict.
@@ -640,7 +686,7 @@ The queue runs through Claude Memory Sync's existing hooks. Its worker processes
 - Review imported memory and rules as carefully as local instructions. The plugin labels an imported memory index as historical context. Its contents can still influence Claude.
 - Memory and rule checks reject symlinks, non-regular files, invalid UTF-8, files over 256 KiB, and some common credential patterns. Each project memory tree is limited to 1,000 files and 20 MiB. These checks cannot detect every secret or identify all customer data.
 - If an upload is delayed, check `memory-sync sessions status` on the sending machine. Inspect `queue`, `unknown_sessions`, any `error` field, and the local `sync.log`. If Git or SSH access failed, restore connectivity and run `memory-sync sessions flush` in the project. Keep native transcripts in place during retries.
-- If you revoked permission after an interrupted push, inspect `git status -sb` and `git log --oneline --name-only @{upstream}..HEAD` inside the **private memory clone**. The plugin blocks pushes containing unauthorized session or global rule history, even when a later sync concerns only memory or rules. Keep a secure backup and review those commits before deciding what to publish.
+- If you revoked permission after an interrupted push, inspect `git status -sb` and `git log --oneline --name-only @{upstream}..HEAD` inside the **private memory clone**. The plugin blocks pushes containing unauthorized project memory, session or global rule history, even when a later sync concerns only memory or rules. Keep a secure backup and review those commits before deciding what to publish.
 - If Git reports a dirty or diverged memory clone, review its status, changes, and history before retrying. Avoid force-pushing or rewriting shared history to resolve a sync problem.
 - Store local backups, logs, queue metadata, comparison caches, conflict copies, and decrypted session files securely. The plugin publishes only through its dedicated Git clone.
 

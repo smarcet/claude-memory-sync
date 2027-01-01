@@ -340,8 +340,11 @@ def run(m, args, cwd, event=None):
         if not readonly:
             recheck(m, root, ident, opts)
             m.save_json(path, state)
-        if action == "sync" and (not event or any(r["status"] == "ready" for r in records.values())):
-            stats["sync"] = publish(m, root, ident, opts, path, state, args, not event)
+        # The unified command has already reconciled existing Markdown.
+        # As in a hook, only publish scopes with newly actionable decisions.
+        manual = action == "sync" and not event
+        if manual or (action in ("sync", "catch-up") and any(r["status"] == "ready" for r in records.values())):
+            stats["sync"] = publish(m, root, ident, opts, path, state, args, manual)
         return dict(stats, project=ident, dry_run=readonly, **counts(records))
 
 

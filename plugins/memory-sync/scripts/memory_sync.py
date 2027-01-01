@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import session_sync
 import session_queue
 import learning
+import unified_sync
 
 HOME = Path.home()
 DATA = Path(os.environ.get("CLAUDE_MEMORY_SYNC_HOME", str(HOME / ".local/share/claude-memory-sync"))).expanduser().resolve()
@@ -464,6 +465,23 @@ def global_scope(repo, cfg, prefer=None, selected=None):
         log("Global rules synchronized "+str(changes)+" files")
     return {"changes":changes,"conflicts":conflicts,"imported":imported}
 
+def project_memory_scope(repo, ident, local, prefer=None, selected=None):
+    """Reconcile one project in an already prepared and locked clone."""
+    shared = repo/"projects"/ident/"memory"
+    safe_path(shared)
+    key = hashlib.sha256((ident+"\0"+str(local)).encode()).hexdigest()
+    statepath = DATA/"state"/(key+".json")
+    if statepath.exists() or local.exists() or shared.exists():
+        state, changes, conflicts, imported = reconcile(local,shared,statepath,DATA/"conflicts"/key,prefer,selected)
+        commit_scope(repo,[shared.relative_to(repo).as_posix()],"memory: "+ident)
+        save_json(statepath,state)
+        if conflicts:
+            log(ident+" conflicts: "+", ".join(conflicts))
+        if changes:
+            log(ident+" synchronized "+str(changes)+" files")
+        return dict(project=ident,changes=changes,conflicts=conflicts,imported=imported,local=str(local))
+    return {}
+
 def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, include_global=False, global_only=False, defer_session=False, job=None):
     result = {"project":None,"changes":0,"conflicts":[],"imported":False,"local":None}
     with locked(wait):
@@ -495,19 +513,7 @@ def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, inc
         if project_scope:
             try:
                 ident,local = project_scope
-                shared = repo/"projects"/ident/"memory"
-                safe_path(shared)
-                key = hashlib.sha256((ident+"\0"+str(local)).encode()).hexdigest()
-                statepath = DATA/"state"/(key+".json")
-                if statepath.exists() or local.exists() or shared.exists():
-                    state, changes, conflicts, imported = reconcile(local,shared,statepath,DATA/"conflicts"/key,prefer,selected)
-                    commit_scope(repo,[shared.relative_to(repo).as_posix()],"memory: "+ident)
-                    save_json(statepath,state)
-                    if conflicts:
-                        log(ident+" conflicts: "+", ".join(conflicts))
-                    if changes:
-                        log(ident+" synchronized "+str(changes)+" files")
-                    result.update(project=ident,changes=changes,conflicts=conflicts,imported=imported,local=str(local))
+                result.update(project_memory_scope(repo, ident, local, prefer, selected))
             except (SyncError,OSError,ValueError,KeyError) as e:
                 if not include_global or git(repo,"status","--porcelain").stdout.strip():
                     raise
@@ -694,7 +700,9 @@ def main():
     s.add_argument("--memory-dir")
     s.add_argument("--prefer",choices=["local","remote"])
     s.add_argument("--file")
-    sub.add_parser("sync-all")
+    batch = sub.add_parser("sync-all", help="Sync all authorized scopes across configured roots")
+    batch.add_argument("--memory-only", action="store_true", help="Only native project Markdown")
+    batch.add_argument("--dry-run", action="store_true", help="Inventory local scopes and compare sessions without publishing")
     sub.add_parser("status")
     sub.add_parser("version")
     session_sync.register(sub)
@@ -725,7 +733,7 @@ def main():
     if args.cmd=="init":
         init(args)
     elif args.cmd=="version":
-        print("1.3.0")
+        print("1.3.1")
     elif args.cmd=="learning":
         return learning.command(sys.modules[__name__],args)
     elif args.cmd=="sessions":
@@ -768,18 +776,7 @@ def main():
         if result["conflicts"]:
             sys.exit(3)
     elif args.cmd=="sync-all":
-        cfg=read_json(CONFIG)
-        failures=0
-        for root in discover(cfg["roots"]):
-            try:
-                result=sync(root,wait=3)
-                print(json.dumps(result))
-                failures += bool(result["conflicts"])
-            except SyncError as e:
-                print(str(root)+": "+str(e),file=sys.stderr)
-                failures += 1
-        if failures:
-            sys.exit(3)
+        return unified_sync.command(sys.modules[__name__], args)
 
 if __name__=="__main__":
     try:
