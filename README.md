@@ -1,4 +1,4 @@
-# Claude Memory Sync 1.3.3
+# Claude Memory Sync 1.3.4
 
 Keep Claude Code's native project memory, selected global rules, and optional encrypted session transcripts in sync between Ubuntu and macOS. The plugin uses a private GitHub repository and Claude Code hooks. It runs locally without an MCP server, embeddings, or a separate AI model.
 
@@ -8,7 +8,7 @@ For daily commands, computer handoffs, and recovery steps, open the runbook. Thi
 
 [Enable all rules](RUNBOOK.md#upgrade-and-enable-all-rules) · [Install](#install-on-each-machine) · [Upgrade](#upgrade-an-existing-installation) · [Sync everything](#sync-everything-you-authorized) · [Review across projects](#review-decisions-across-projects) · [Automatic uploads](#how-automatic-sync-works) · [Share global rules](#share-global-rules) · [Capture review decisions](#capture-review-decisions) · [Set up encrypted sessions](#set-up-encrypted-sessions) · [Read session counts](#read-the-session-counts) · [Upload existing conversations](#5-upload-existing-conversations) · [Resolve conflicts](#resolve-memory-conflicts) · [Check Quality Layer](#check-compatibility-with-quality-layer)
 
-**New in [1.3.3](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.3)** — Run `memory-sync rules allow-all` once per computer and Claude profile to exchange [current and future global rules](#share-global-rules), including subfolders. It syncs immediately in both directions. The plugin skips known Quality Layer and Pilot rules. To check the scope offline before authorizing, run `memory-sync rules allow-all --dry-run`. [Upgrade and enable in one block](RUNBOOK.md#upgrade-and-enable-all-rules).
+**New in [1.3.4](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.4)** — Updating a [large conversation](#large-conversations) keeps the encrypted parts that did not change. An update now uploads the manifest and the blocks at the end that changed instead of the whole snapshot. There is nothing to enable: it applies from the first sync after upgrading.
 
 **Upgrading from 1.3.0 or earlier?** Check [what `sync-all` will cover](#sync-everything-you-authorized) before running it. If you enabled session sync, the command can upload older conversations you have never reopened. For the previous project Markdown scope, use `memory-sync sync-all --memory-only`.
 
@@ -113,7 +113,7 @@ The plugin does not sync project source files, uncommitted changes, Claude setti
 
 ## Install on each machine
 
-Extract the [1.3.3 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.3/claude-memory-sync-1.3.3.zip) and open the `claude-memory-sync-1.3.3` directory that contains `install.sh`.
+Extract the [1.3.4 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.4/claude-memory-sync-1.3.4.zip) and open the `claude-memory-sync-1.3.4` directory that contains `install.sh`.
 
 In the commands below, replace `YOUR_USER/claude-memory` with your **private storage repository** and `ORG/PROJECT` with a **work project**. Set `--root` to the directory that contains your local Git projects. Repeat `--root` if you keep projects in multiple directories.
 
@@ -162,7 +162,7 @@ bash "$CLI" version
 
 ## Upgrade an existing installation
 
-On each machine, wait for the latest sync to finish and close Claude Code. Extract the [1.3.3 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.3/claude-memory-sync-1.3.3.zip) into a fresh directory. Run these commands from the directory containing `install.sh`.
+On each machine, wait for the latest sync to finish and close Claude Code. Extract the [1.3.4 ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.4/claude-memory-sync-1.3.4.zip) into a fresh directory. Run these commands from the directory containing `install.sh`.
 
 ```bash
 bash install.sh --upgrade
@@ -170,7 +170,7 @@ memory-sync version
 claude plugin list
 ```
 
-Confirm that the CLI and installed plugin both report **1.3.3**, then restart Claude Code. If upgrading from 1.3.0 or earlier, update scheduled commands and aliases to `sync-all --memory-only` to keep the previous project Markdown scope. Versions before 1.2.2 cannot restore transcripts larger than 16 MiB.
+Confirm that the CLI and installed plugin both report **1.3.4**, then restart Claude Code. If upgrading from 1.3.0 or earlier, update scheduled commands and aliases to `sync-all --memory-only` to keep the previous project Markdown scope. Versions before 1.2.2 cannot restore transcripts larger than 16 MiB.
 
 If you want to start capturing review decisions, [enable learning](#capture-review-decisions) separately on each computer. Existing learning settings carry over. Upgrading alone leaves `rules allow-all` off if you have never enabled it. [Check the rules](#share-global-rules) before expanding access. The upgrade keeps the marketplace, private clone, project roots, rules, session permissions, device identity, and hook definitions. If sessions already work, keep your existing key and skip `init` and `sessions enable`. To add a new project, run `memory-sync sessions allow` inside its checkout on each computer.
 

@@ -1,8 +1,8 @@
 # Claude Memory Sync · Operations runbook
 
-[Español](RUNBOOK.es.md) · [README](README.md) · [Documented release](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.3)
+[Español](RUNBOOK.es.md) · [README](README.md) · [Documented release](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.4)
 
-**Ubuntu and macOS · 1.3.3** · [Command reference](#command-reference)
+**Ubuntu and macOS · 1.3.4** · [Command reference](#command-reference)
 
 [Enable all rules](#upgrade-and-enable-all-rules) · [Bulk approval](#approve-decisions-across-projects) · [Sync everything](#sync-everything) · [Global rules](#global-rules) · [Review decisions](#review-decisions) · [Switch computers](#switch-computers) · [Upgrade](#upgrade) · [Install](#install) · [Enable sessions](#enable-sessions) · [Verify](#verify) · [Troubleshoot](#troubleshoot)
 
@@ -21,13 +21,13 @@ memory-sync version &&
 memory-sync rules allow-all
 ```
 
-Look for `1.3.3`, `"allow_all": true` and `"conflicts": []`. Check `protected` for Quality Layer rules left alone and `skipped` for other omissions. [Verify what reached GitHub](#check-what-reached-github). If the Mac had rules of its own, run `memory-sync rules sync` on Ubuntu to receive them immediately. Restart Claude.
+Look for `1.3.4`, `"allow_all": true` and `"conflicts": []`. Check `protected` for Quality Layer rules left alone and `skipped` for other omissions. [Verify what reached GitHub](#check-what-reached-github). If the Mac had rules of its own, run `memory-sync rules sync` on Ubuntu to receive them immediately. Restart Claude.
 
-**Already on 1.3.3?** Just run `memory-sync rules allow-all` once per computer and Claude profile. New rules are picked up on the next sync without individual approvals.
+**Already on 1.3.3 or later?** Just run `memory-sync rules allow-all` once per computer and Claude profile. New rules are picked up on the next sync without individual approvals.
 
 ## Daily use
 
-With 1.3.3 installed, run one command from any directory on Ubuntu or macOS.
+With 1.3.4 installed, run one command from any directory on Ubuntu or macOS.
 
 ```bash
 memory-sync sync-all
@@ -54,7 +54,7 @@ claude plugin list
 
 Check the version and restart Claude. The upgrade keeps permissions, keys and settings. You can skip initial setup and project authorization.
 
-To install 1.3.3 specifically, extract the [release ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.3/claude-memory-sync-1.3.3.zip) into a fresh directory and run the commands starting with `bash install.sh --upgrade` from the extracted plugin directory.
+To install 1.3.4 specifically, extract the [release ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.4/claude-memory-sync-1.3.4.zip) into a fresh directory and run the commands starting with `bash install.sh --upgrade` from the extracted plugin directory.
 
 ## Approve decisions across projects
 
