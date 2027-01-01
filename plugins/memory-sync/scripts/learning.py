@@ -139,9 +139,7 @@ def read_note(m, path):
 def authorized(m, cfg, item):
     if item["scope"] == "project":
         return True
-    name = filename(item)
-    return (name not in cfg.get("global_rule_excluded", []) and
-            (name in cfg.get("global_rules", []) or m.matches_rule_pattern(cfg, name)))
+    return m.rule_authorized(cfg, filename(item))
 
 
 def hold(item, why, previous=None):
