@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 import session_sync
 import session_queue
+import learning
 
 HOME = Path.home()
 DATA = Path(os.environ.get("CLAUDE_MEMORY_SYNC_HOME", str(HOME / ".local/share/claude-memory-sync"))).expanduser().resolve()
@@ -398,8 +399,15 @@ def push(repo, cfg, timeout=12):
     if len(heads)==2 and heads[0]==heads[1]:
         return
     changes = git(repo, "log", "-m", "--no-renames", "--no-show-signature",
-                  "--format=", "--name-only", "-z", "FETCH_HEAD..HEAD", "--", "sessions/", "global/rules/").stdout
+                  "--format=", "--name-only", "-z", "FETCH_HEAD..HEAD", "--", "sessions/", "global/rules/", "projects/").stdout
     for path in set(changes.split("\0")) - {""}:
+        if path.startswith("projects/"):
+            def belongs_to(ident):
+                return path.startswith("projects/" + ident + "/memory/")
+            if (any(belongs_to(ident) for ident in cfg.get("excluded", [])) or
+                    (not cfg.get("all_under_roots") and not any(belongs_to(ident) for ident in cfg.get("allowed", [])))):
+                raise SyncError("Unpublished project memory no longer authorized. Review the private clone before pushing.")
+            continue
         if path.startswith("global/rules/"):
             name = rule_name(path[len("global/rules/"):])
             if (name in cfg.get("global_rule_excluded", []) or
@@ -580,6 +588,11 @@ def hook():
         # The queue has its own short lock, so a later turn can supersede a job
         # even while the worker is processing a large transcript.
         module = sys.modules[__name__]
+        if name in ("Stop", "SessionEnd"):
+            try:
+                learning.start(module, event)
+            except Exception as exc:
+                log("Learning skipped: " + type(exc).__name__)
         job = None
         try:
             if name in ("Stop", "SessionEnd"):
@@ -685,6 +698,7 @@ def main():
     sub.add_parser("status")
     sub.add_parser("version")
     session_sync.register(sub)
+    learning.register(sub)
     g = sub.add_parser("rules")
     gs = g.add_subparsers(dest="action",required=True)
     gs.add_parser("status")
@@ -711,7 +725,9 @@ def main():
     if args.cmd=="init":
         init(args)
     elif args.cmd=="version":
-        print("1.2.4-rc.1")
+        print("1.3.0")
+    elif args.cmd=="learning":
+        return learning.command(sys.modules[__name__],args)
     elif args.cmd=="sessions":
         return session_sync.command(sys.modules[__name__],args)
     elif args.cmd=="rules":
@@ -734,6 +750,10 @@ def main():
             if args.cmd=="exclude":
                 cfg["excluded"]=sorted(set(cfg.get("excluded",[])+[ident]))
             else:
+                if ident in cfg.get("excluded", []):
+                    opts = learning.policy(sys.modules[__name__], cfg, ident)
+                    if opts:
+                        cfg["learning"]["projects"][ident] = dict(opts, since=time.time())
                 cfg["excluded"]=[x for x in cfg.get("excluded",[]) if x!=ident]
                 cfg["allowed"]=sorted(set(cfg.get("allowed",[])+[ident]))
             save_json(CONFIG,cfg)
