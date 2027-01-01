@@ -1,8 +1,10 @@
 name: Draft release
 
 # Pushing a tag vX.Y.Z that sits on main drafts its release: the tests run, the
-# ZIP is built from the tagged commit, and the notes list what was merged since
-# the previous release. A maintainer reviews the draft and publishes it.
+# ZIP is built from the tagged commit, and the notes hold the patch record of
+# .github/RELEASE_NOTES_TEMPLATE.md followed by what was merged since the previous
+# release, grouped by .github/release.yml. A maintainer fills in the patch record
+# and publishes the draft.
 
 on:
   push:
@@ -60,7 +62,9 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           archive="$RUNNER_TEMP/claude-memory-sync-$version.zip"
           git archive --format=zip --prefix="claude-memory-sync-$version/" -o "$archive" "$GITHUB_SHA"
+          sed "s/vX\.Y\.Z/${GITHUB_REF_NAME}/g" .github/RELEASE_NOTES_TEMPLATE.md > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" \
             --verify-tag --draft --generate-notes \
+            --notes-file "$RUNNER_TEMP/notes.md" \
             --title "Claude Memory Sync $GITHUB_REF_NAME" \
             "$archive"
