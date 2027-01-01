@@ -733,7 +733,7 @@ def main():
     if args.cmd=="init":
         init(args)
     elif args.cmd=="version":
-        print("1.3.1")
+        print("1.3.2")
     elif args.cmd=="learning":
         return learning.command(sys.modules[__name__],args)
     elif args.cmd=="sessions":
