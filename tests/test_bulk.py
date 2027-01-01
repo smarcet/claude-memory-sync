@@ -243,18 +243,21 @@ class SessionBulkTests(unittest.TestCase):
         with patch.object(self.fx, "fake_age", salted), \
                 patch.object(m.session_sync, "HOOK_LIMIT", 1024), \
                 patch.object(m.session_sync, "PART_SIZE", 16 * 1024):
-            old = list(m.session_sync.compressed_blocks(source.read_bytes()))
             self.backfill(1)
-            before = files()
-            with source.open("a") as stream:
-                stream.write('{"type":"assistant","message":"new turn"}\n')
-            new = list(m.session_sync.compressed_blocks(source.read_bytes()))
-            self.backfill(1)
-            after = files()
-            # Block 0 travels inside the manifest. Part N holds block N.
-            changed = {f"{i:04d}.age" for i in range(1, len(new)) if i >= len(old) or old[i] != new[i]}
-            self.assertLess(len(changed), len(after), "fixture must leave stable blocks")
-            self.assertEqual({name for name in after if before.get(name) != after[name]}, changed)
+            # The second update starts from a manifest whose hashes were carried
+            # over by the first one, not computed from a part it sealed.
+            for turn in ("first", "second"):
+                old = list(m.session_sync.compressed_blocks(source.read_bytes()))
+                before = files()
+                with source.open("a") as stream:
+                    stream.write(json.dumps({"type": "assistant", "message": turn + " new turn"}) + "\n")
+                new = list(m.session_sync.compressed_blocks(source.read_bytes()))
+                self.backfill(1)
+                after = files()
+                # Block 0 travels inside the manifest. Part N holds block N.
+                changed = {f"{i:04d}.age" for i in range(1, len(new)) if i >= len(old) or old[i] != new[i]}
+                self.assertLess(len(changed), len(after), "fixture must leave stable blocks")
+                self.assertEqual({name for name in after if before.get(name) != after[name]}, changed)
             with patch("sys.stderr", io.StringIO()):
                 text, _ = self.fx.session_cmd(1, "restore", latest=True, device=None)
             self.assertEqual(Path(text.strip()).read_bytes(), source.read_bytes())
