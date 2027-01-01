@@ -1,8 +1,10 @@
 """Authorization, inventory, and project-scoped session backfill."""
 import io
+import itertools
 import json
 import os
 from pathlib import Path
+import random
 import sys
 import unittest
 from unittest.mock import patch
@@ -214,6 +216,47 @@ class SessionBulkTests(unittest.TestCase):
                         self.fx.session_cmd(1, "restore", session=FIRST, device=device)
                     self.assertEqual(set(imports.rglob("*")), before)
                     self.assertEqual(Path(text.strip()).read_bytes(), source.read_bytes())
+
+    def test_multipart_update_reuses_unchanged_encrypted_parts(self):
+        rng = random.Random(7)
+        source = self.folder / (FIRST + ".jsonl")
+        source.write_text("".join(json.dumps({"n": i, "blob": "%064x" % rng.getrandbits(256)}) + "\n"
+                                  for i in range(2500)))
+        device = self.cfg["sessions"]["device"]
+        parts_dir = self.repo / "sessions" / PROJECT / FIRST / (device + ".parts")
+        plain = self.fx.fake_age
+        serial = itertools.count()
+
+        # age never produces the same ciphertext twice. The plain double does,
+        # which would hide a part that was encrypted again.
+        def salted(args, data=b""):
+            if "-r" in args:
+                return plain(args, b"%d\n" % next(serial) + data)
+            if "-d" in args:
+                return plain(args, data).partition(b"\n")[2]
+            return plain(args, data)
+
+        def files():
+            return {part.name: part.read_bytes() for part in parts_dir.glob("*.age")}
+
+        with patch.object(self.fx, "fake_age", salted), \
+                patch.object(m.session_sync, "HOOK_LIMIT", 1024), \
+                patch.object(m.session_sync, "PART_SIZE", 16 * 1024):
+            old = list(m.session_sync.compressed_blocks(source.read_bytes()))
+            self.backfill(1)
+            before = files()
+            with source.open("a") as stream:
+                stream.write('{"type":"assistant","message":"new turn"}\n')
+            new = list(m.session_sync.compressed_blocks(source.read_bytes()))
+            self.backfill(1)
+            after = files()
+            # Block 0 travels inside the manifest. Part N holds block N.
+            changed = {f"{i:04d}.age" for i in range(1, len(new)) if i >= len(old) or old[i] != new[i]}
+            self.assertLess(len(changed), len(after), "fixture must leave stable blocks")
+            self.assertEqual({name for name in after if before.get(name) != after[name]}, changed)
+            with patch("sys.stderr", io.StringIO()):
+                text, _ = self.fx.session_cmd(1, "restore", latest=True, device=None)
+            self.assertEqual(Path(text.strip()).read_bytes(), source.read_bytes())
 
     def test_retry_after_failed_push_publishes_existing_local_commit(self):
         self.fx.transcript(0, "not published yet", FIRST)
