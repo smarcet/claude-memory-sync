@@ -118,21 +118,26 @@ def project_dirs(m,root):
         main=common.parent
     return {cfg/"projects"/m.slug(root),cfg/"projects"/m.slug(main)}
 
-def native_path(m,root,session,event=None):
+def native_path(m,root,session):
+    # Finds the transcript of a session in the directories of this project.
     session=sid(session)
     dirs=project_dirs(m,root)
-    if event is not None:
-        raw=event.get("transcript_path")
-        if not isinstance(raw,str) or not raw:
-            raise SessionError("No native transcript path in hook")
-        p=Path(raw).expanduser()
-        if not p.is_absolute() or p.parent not in dirs or p.name!=session+".jsonl":
-            raise SessionError("Transcript path does not match authorized Git project")
-        return m.safe_path(p)
     matching=[d/(session+".jsonl") for d in dirs if (d/(session+".jsonl")).exists()]
     if len(matching)!=1:
         raise SessionError("Native transcript missing or ambiguous")
     return m.safe_path(matching[0])
+
+def hook_transcript_path(m,root,session,event):
+    # The path a hook names, accepted only inside the directories of this project.
+    session=sid(session)
+    dirs=project_dirs(m,root)
+    raw=event.get("transcript_path")
+    if not isinstance(raw,str) or not raw:
+        raise SessionError("No native transcript path in hook")
+    p=Path(raw).expanduser()
+    if not p.is_absolute() or p.parent not in dirs or p.name!=session+".jsonl":
+        raise SessionError("Transcript path does not match authorized Git project")
+    return m.safe_path(p)
 
 def pack(ident,session,device,revision,data):
     return json.dumps({"schema":1,"project":ident,"session":session,"device":device,"revision":revision},sort_keys=True).encode()+b"\n"+data
@@ -292,7 +297,7 @@ def snapshot_from_hook(m,repo,cfg,root,ident,event,job):
     # fits in one file. A larger one belongs to the queue.
     device=device_id(authorize(cfg,ident)["device"])
     session=sid(event.get("session_id"))
-    return _publish_snapshot(m,repo,cfg,root,ident,session,device,native_path(m,root,session,event),HOOK_LIMIT,job)
+    return _publish_snapshot(m,repo,cfg,root,ident,session,device,hook_transcript_path(m,root,session,event),HOOK_LIMIT,job)
 
 def _publish_snapshot(m,repo,cfg,root,ident,session,device,path,limit,job):
     if not path.exists():
