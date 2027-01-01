@@ -1,14 +1,33 @@
 # Claude Memory Sync · Guía de operación
 
-[English](RUNBOOK.md) · [README](README.md) · [Versión documentada](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.2)
+[English](RUNBOOK.md) · [README](README.md) · [Versión documentada](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.3)
 
-**Ubuntu y macOS · 1.3.2** · [Referencia de comandos](#referencia-de-comandos)
+**Ubuntu y macOS · 1.3.3** · [Referencia de comandos](#referencia-de-comandos)
 
-[Aprobar por lote](#aprobar-decisiones-de-todos-los-proyectos) · [Sincronizar todo](#sincronizar-todo) · [Reglas globales](#reglas-globales) · [Decisiones de revisión](#decisiones-de-revisión) · [Cambiar de equipo](#cambiar-de-equipo) · [Actualizar](#actualizar) · [Instalar](#instalar) · [Activar sesiones](#activar-sesiones) · [Verificar](#verificar) · [Resolver errores](#resolver-errores)
+[Activar todas las reglas](#actualizar-y-activar-todas-las-reglas) · [Aprobar por lote](#aprobar-decisiones-de-todos-los-proyectos) · [Sincronizar todo](#sincronizar-todo) · [Reglas globales](#reglas-globales) · [Decisiones de revisión](#decisiones-de-revisión) · [Cambiar de equipo](#cambiar-de-equipo) · [Actualizar](#actualizar) · [Instalar](#instalar) · [Activar sesiones](#activar-sesiones) · [Verificar](#verificar) · [Resolver errores](#resolver-errores)
+
+## Actualizar y activar todas las reglas
+
+**Una vez en Ubuntu y después en la Mac.** Si ya instalaste el plugin y lo clonaste en `~/git/claude-memory-sync`, dejá terminar las transferencias y cerrá Claude en ambos equipos. El último comando sincroniza las reglas de inmediato en ambos sentidos. Solo usalo si podés compartirlas en texto plano y confiás en todos los que escriben en el repo privado.
+
+Para revisar primero o dejar archivos afuera, [actualizá sin activar](#actualizar) y seguí los pasos de [reglas globales](#reglas-globales).
+
+```bash
+cd "$HOME/git/claude-memory-sync" &&
+git switch main &&
+git pull --ff-only origin main &&
+bash install.sh --upgrade &&
+memory-sync version &&
+memory-sync rules allow-all
+```
+
+Buscá `1.3.3`, `"allow_all": true` y `"conflicts": []`. Revisá `protected` para ver qué reglas de Quality Layer se preservaron y `skipped` para ver otras omisiones. [Confirmá qué llegó a GitHub](#ver-lo-que-llegó-a-github). Si también había reglas propias en la Mac, ejecutá `memory-sync rules sync` en Ubuntu para recibirlas ahora. Reiniciá Claude.
+
+**Si ya tenés la 1.3.3**, alcanza con `memory-sync rules allow-all` en cada equipo y perfil de Claude. Las reglas nuevas se detectan en la próxima sincronización sin tener que autorizarlas una por una.
 
 ## Uso diario
 
-Con la 1.3.2 instalada, desde cualquier carpeta de Ubuntu o macOS ejecutá un solo comando.
+Con la 1.3.3 instalada, desde cualquier carpeta de Ubuntu o macOS ejecutá un solo comando.
 
 ```bash
 memory-sync sync-all
@@ -35,7 +54,7 @@ claude plugin list
 
 Comprobá la versión y reiniciá Claude. Se conservan permisos, claves y configuración. No hace falta repetir la instalación inicial ni volver a autorizar los proyectos.
 
-Para instalar específicamente la versión 1.3.2, usá el [ZIP de la versión](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.2/claude-memory-sync-1.3.2.zip) en una carpeta nueva y ejecutá desde `bash install.sh --upgrade` en adelante.
+Para instalar específicamente la versión 1.3.3, usá el [ZIP de la versión](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.3/claude-memory-sync-1.3.3.zip) en una carpeta nueva y ejecutá desde `bash install.sh --upgrade` en adelante.
 
 ## Aprobar decisiones de todos los proyectos
 
@@ -119,46 +138,55 @@ El código de salida `0` indica que terminó la operación solicitada. Una vista
 
 ## Reglas globales
 
-Para sincronizar solo las reglas autorizadas, ejecutá estos comandos desde cualquier carpeta. Si ya figura `"fn-*.md": "both"`, se incluyen las reglas nuevas que coincidan y no estén excluidas.
+**Para activar todo una vez por equipo y perfil de Claude**, usá `memory-sync rules allow-all`. El comando guarda el permiso y sincroniza de inmediato en ambos sentidos. Si ya lo activaste, `memory-sync rules sync` sincroniza solo reglas y `memory-sync sync-all` ya las incluye.
+
+### Revisar antes de activar
+
+Ejecutá la vista previa en ambos equipos. Funciona sin conexión y no cambia permisos ni archivos.
 
 ```bash
-memory-sync rules sync
-memory-sync rules status
+memory-sync rules allow-all --dry-run
 ```
 
-Buscá `conflicts: []` en el primer resultado. `changes` cuenta cambios en ambos sentidos. Cero puede indicar que las copias ya coinciden. El segundo comando informa permisos locales, sin consultar GitHub.
-
-### Configurar una vez por equipo
-
-1. Revisá `memory-sync rules status` y los archivos de `~/.claude/rules/`. Si usás `CLAUDE_CONFIG_DIR`, revisá el campo `directory`. Reservá el prefijo `fn-` para archivos propios. El plugin no identifica quién creó una regla.
-2. Antes de habilitar el patrón, excluí archivos privados con `memory-sync rules exclude fn-private.md`, reemplazando el nombre. Volvé a aplicar las exclusiones de las versiones anteriores.
-3. Elegí **una** de las opciones siguientes. Conservá las comillas simples para que el shell pase el patrón completo.
-
-| Alcance | Comando |
-| --- | --- |
-| Descubrir nombres nuevos en este equipo | `memory-sync rules allow-pattern 'fn-*.md'` |
-| Descubrir nombres nuevos locales y remotos | `memory-sync rules allow-pattern 'fn-*.md' --include-remote` |
-
-Para compartir automáticamente en ambos sentidos, elegí la segunda opción en **ambos equipos** solo si confiás en todos los que pueden escribir en el repo privado. Una regla importada puede cambiar las instrucciones de Claude en todos tus proyectos. La primera opción también sincroniza en ambos sentidos los nombres que ya existen localmente.
-
-Para reglas propias con otro prefijo, autorizá cada nombre en ambos equipos, aunque el archivo todavía no exista en destino. Por ejemplo, `memory-sync rules allow review-checklist.md issue-links.md`. Evitá `rules allow *.md`, que puede incluir archivos de Quality Layer.
-
-Ejecutá `memory-sync rules sync` primero en origen y después en destino. Reiniciá Claude para cargar reglas recién recibidas. Las siguientes se detectan cuando se ejecuta con éxito un hook de sincronización (`SessionStart`, `Stop` o `SessionEnd`) o al volver a ejecutar el comando. Con Claude cerrado, crear un archivo por sí solo no dispara una subida.
-
-### Leer el estado
+Revisá `~/.claude/rules/` o `$CLAUDE_CONFIG_DIR/rules/` y las reglas de `global/rules/` en el repo privado. Se comparten en texto plano. Cualquier persona con permiso de escritura en ese repo puede cambiar las instrucciones de Claude en todos tus proyectos.
 
 | Campo | Cómo interpretarlo |
 | --- | --- |
-| `allowed` | Permisos por nombre exacto. Puede estar vacío con un patrón activo. |
-| `patterns` | `local` descubre nombres locales. `both` también acepta nombres nuevos del remoto. |
-| `matched_local` | Archivos locales detectados por el patrón activo. Pueden aparecer también en `allowed`. |
-| `excluded` | Exclusiones explícitas de este equipo. Tienen prioridad sobre el patrón. |
+| `allow_all` | Con `"dry_run": true` muestra la propuesta. Para ver el permiso guardado usá `memory-sync rules status`. |
+| `matched_local` | Archivos locales que cumplen los criterios. |
+| `matched_remote` | La vista previa usa el clon en caché. Puede haber cambios más recientes en GitHub. |
+| `protected` | Reglas de Quality Layer o Pilot que se dejan intactas. |
+| `skipped` | Rutas omitidas en ambos sentidos y el motivo. Revisá los dos equipos si falta una regla. |
+| `excluded` | Exclusiones manuales. Se aplican en ambos sentidos. |
+| `allowed` y `patterns` | Permisos previos por nombre y por patrón. No hace falta que `allowed` enumere todos los archivos. |
 
-Con ocho nombres explícitos y cinco coincidencias que ya están entre esos ocho, hay **ocho archivos distintos**. La próxima regla `fn-nueva.md` puede aparecer en `matched_local` sin agregarse a `allowed`.
+**Quality Layer.** El plugin protege [18 nombres reservados y las rutas registradas en los manifiestos](README.md#what-gets-protected) aunque haya permisos anteriores. Si un archivo administrado no figura en `protected`, excluilo en ambos equipos antes de habilitar la sincronización. Por ejemplo, `memory-sync rules exclude private.md "team/Local notes.md"`. Usá las rutas reales relativas a la carpeta de reglas. Las exclusiones se mantienen al cambiar de perfil dentro de la misma configuración del plugin.
 
-El único patrón admitido es `fn-*.md`. Usá de 1 a 117 letras minúsculas ASCII, números, guiones o guiones bajos entre el prefijo y la extensión. Solo se consideran archivos regulares de la carpeta principal. Se comprueban tamaño, codificación y algunos formatos de credenciales. Revisá el contenido antes de compartirlo. Las rutas absolutas se copian literalmente y pueden variar entre Ubuntu y macOS.
+**Alcance.** Se incluyen los archivos `.md` actuales y futuros, también los de subcarpetas y los nombres con espacios o tildes. Se omiten rutas ocultas y enlaces simbólicos. Los límites son 256 KiB por archivo, 1.000 reglas y 20 MiB por lado. Las verificaciones de credenciales no detectan todos los secretos. Las rutas absolutas del texto se copian tal cual.
 
-Para detener el descubrimiento usá `memory-sync rules exclude-pattern 'fn-*.md'`. Los permisos individuales siguen vigentes. Para retirar uno usá `memory-sync rules exclude fn-example.md` y para recuperarlo `memory-sync rules allow fn-example.md`, con el nombre real en minúsculas. Excluir conserva archivos e historial.
+### Activar o cambiar los permisos
+
+Con la versión actualizada, ejecutá esto primero en origen y después en destino desde cualquier carpeta.
+
+```bash
+memory-sync rules allow-all
+```
+
+Comprobá `"conflicts": []`. `changes` cuenta cambios en ambos sentidos y puede ser cero si las copias coinciden. Si falla la red, el permiso queda guardado. Cuando vuelva la conexión, reintentá con `memory-sync rules sync`. Reiniciá Claude para cargar las reglas recibidas.
+
+Los próximos cambios se sincronizan al completarse un hook de sincronización (`SessionStart`, `Stop` o `SessionEnd`) o al ejecutar una sincronización manual. Con Claude cerrado, crear una regla no dispara una subida.
+
+| Quiero | Comando |
+| --- | --- |
+| Consultar permisos sin conectarme | `memory-sync rules status` |
+| Volver a incluir una regla propia con `allow-all` activo | `memory-sync rules allow "team/Local notes.md"` |
+| Desactivar el permiso amplio y conservar permisos individuales, patrones y exclusiones | `memory-sync rules disable-all` |
+| Autorizar un nombre puntual | `memory-sync rules allow review-checklist.md` |
+| Detectar nuevos nombres locales con prefijo `fn-` | `memory-sync rules allow-pattern 'fn-*.md'` |
+| Detectar nuevos nombres `fn-` locales y remotos | `memory-sync rules allow-pattern 'fn-*.md' --include-remote` |
+| Quitar el patrón FN | `memory-sync rules exclude-pattern 'fn-*.md'` |
+
+Para limitar el alcance, desactivá primero `allow-all` y revisá los permisos que quedaron en `rules status`. Si antes usaste `rules allow *.md`, los nombres autorizados por ese comando siguen registrados. Excluí cada archivo que quieras dejar afuera. Las rutas de subcarpetas dependen de `allow-all` aunque hayas quitado una exclusión con `rules allow`. Las exclusiones conservan el archivo y el historial Git. El patrón FN solo detecta archivos en la raíz de la carpeta de reglas. Para compartirlos en ambos sentidos, habilitá la opción con `--include-remote` en los dos equipos.
 
 ### Ver lo que llegó a GitHub
 
@@ -201,7 +229,7 @@ memory-sync rules status
 
 Usar `--authorize-all` reemplaza la configuración de captura por proyecto e incluye proyectos futuros que cumplan los requisitos. Aplicá después las excepciones por proyecto. Protegé los pendientes y el historial local.
 
-Para archivos globales, verificá que ambos equipos tengan el permiso por nombre o el [patrón FN](#reglas-globales). Si figura `"fn-*.md": "both"`, los nuevos `fn-learned-<tema>.md` ya están incluidos salvo exclusiones. Si tenías una regla propia que le pedía a Claude anotar decisiones, revisala para evitar duplicados.
+Para archivos globales, verificá los [permisos de reglas](#reglas-globales) en ambos equipos. Con `"allow_all": true` o `"fn-*.md": "both"`, los nuevos `fn-learned-<tema>.md` ya están incluidos salvo exclusiones y protecciones. Si tenías una regla propia que le pedía a Claude anotar decisiones, revisala para evitar duplicados.
 
 ### Guardar una decisión
 
@@ -369,13 +397,13 @@ Probá con datos descartables. Usá A como origen y B como destino. Luego invert
 
 | Prueba | Acción | Resultado esperado |
 | --- | --- | --- |
-| Reglas automáticas | Con `both` en A y B, creá una regla nueva `fn-prueba.md` con un comentario inocuo en A. Completá un turno y abrí una sesión nueva en B después de la subida. | La regla aparece en B. Reiniciá Claude para cargarla. Compará el contenido con GitHub. |
+| Reglas automáticas | Con `allow-all` activo en A y B, creá `team/test-rule.md` con un comentario inocuo dentro de la carpeta de reglas de A. Completá un turno y abrí una sesión nueva en B después de la subida. | La regla aparece en B. Reiniciá Claude para cargarla. Compará el contenido con GitHub. |
 | Notas | En un proyecto de prueba pedí que Claude guarde una marca única en memoria nativa. Verificá su ubicación con `/memory`. | El archivo llega al mismo proyecto en B. No aparece en un repo diferente. |
 | Sesión | En A decile una segunda marca sin guardarla en memoria. Esperá la subida automática. En B ejecutá `memory-sync sessions resume --latest` y preguntá por ella sin leer archivos. | Recupera la marca en una sesión nueva. Probá otro turno de vuelta a A. |
 | Aprobación por lote | En un perfil de prueba aislado, reuní una decisión explícita y una preferencia. Ejecutá la [vista previa y la aprobación](#aprobar-decisiones-de-todos-los-proyectos). | La vista previa no escribe archivos. Solo se publica la decisión explícita autorizada. La preferencia queda pendiente. |
 | Decisiones de revisión | En un proyecto de prueba en A, activá la revisión manual. Mandá el ejemplo de paginación y verificá la lista de pendientes. Aprobalo y abrí el mismo proyecto en B. | La nota se comparte recién al aprobarla. Repetir el backfill no la duplica. |
 | Sincronización completa | En un entorno de prueba con permisos acotados, prepará una nota y una regla autorizada. Ejecutá `memory-sync sync-all --dry-run` y después `memory-sync sync-all` desde una carpeta fuera de Git en A y luego en B. | La vista previa deja el remoto intacto. La nota y la regla llegan a B. Los archivos excluidos quedan fuera. |
-| Quality Layer | Compará `claude plugin list`, `/hooks` y el contenido de una regla administrada por Quality Layer antes y después. Ejecutá tu revisión habitual en una sesión nueva y otra retomada. | Siguen activos los controles anteriores y no aparecen reglas ajenas en el repo privado. |
+| Quality Layer | Compará `claude plugin list`, `/hooks` y el contenido de una regla administrada por Quality Layer antes y después. Ejecutá tu revisión habitual en una sesión nueva y otra retomada. | Siguen activos los controles anteriores y las reglas protegidas conservan su contenido original en cada equipo. |
 
 Para probar los hooks, evitá `sync`, `sync-all` y `flush` durante la prueba. Para probar la descarga automática, inspeccioná primero el clon local en B sin ejecutar comandos que consulten GitHub. El plugin no copia la configuración interna de Quality Layer. `resume` inicia el ejecutable `claude` disponible en la terminal. Verificá los controles que dependan de tu lanzador habitual.
 
@@ -389,6 +417,7 @@ Para probar los hooks, evitá `sync`, `sync-all` y `flush` durante la prueba. Pa
 | `learning approve-all` termina con código `3` | Puede haber avances parciales. Consultá los errores y `memory-sync learning list --all` antes de reintentar. El código `1` puede indicar un problema de configuración. |
 | No aparece la decisión | Verificá el proyecto y la activación con `memory-sync learning status`. Revisá los pendientes y los permisos globales. Los patrones en inglés y español pueden omitir decisiones implícitas. Repetí la decisión en [formato explícito](#guardar-una-decisión). Las respuestas del asistente, las salidas de herramientas y un sí suelto no alcanzan. |
 | `Ambiguous Claude project folder` | Dos rutas detectadas pueden compartir carpeta de Claude, por ejemplo `a.b` y `a-b`. Se omiten para evitar mezclar datos. Revisá las rutas y las memorias antes de separar los clones. |
+| Falta una regla | Consultá `memory-sync rules status` en ambos equipos. Verificá `directory`, `allow_all`, `protected`, `excluded` y `skipped`. [Compará con GitHub](#ver-lo-que-llegó-a-github). Si un manifiesto es inválido, revisá la instalación de Quality Layer o Pilot antes de reintentar. |
 | `Another memory sync is running` | Dejá terminar la transferencia. Los comandos manuales de reglas esperan hasta 120 s. Consultá `memory-sync rules status` y reintentá el comando que falló. No borres `sync.lock`. |
 | `command not found: memory-sync` | Agregá `export PATH="$HOME/.local/bin:$PATH"` a `~/.bashrc` o `~/.zshrc`. Abrí una terminal nueva. Para diagnosticar el wrapper, usá el bloque siguiente. |
 | `memory_sync.py` buscado en `~/.local/bin` | Revisá `type -a memory-sync` y `ls -l "$HOME/.local/bin/memory-sync"`. Guardá una copia del enlace o wrapper roto y sacalo de esa ruta antes de repetir la actualización. El instalador conserva wrappers personalizados. |
@@ -437,6 +466,9 @@ En cada equipo, procesá primero las colas que quieras conservar. Si activaste l
 | Revisar el alcance antes de sincronizar | Cualquier carpeta | `memory-sync sync-all --dry-run` |
 | Sincronizar todo lo autorizado | Cualquier carpeta | `memory-sync sync-all` |
 | Sincronizar solo notas de los proyectos detectados | Cualquier carpeta | `memory-sync sync-all --memory-only` |
+| Revisar todas las reglas sin habilitar el envío | Cualquier carpeta | `memory-sync rules allow-all --dry-run` |
+| Activar y sincronizar las reglas actuales y futuras | Cualquier carpeta | `memory-sync rules allow-all` |
+| Volver a los permisos anteriores | Cualquier carpeta | `memory-sync rules disable-all` |
 | Mandar y recibir reglas autorizadas | Cualquier carpeta | `memory-sync rules sync` |
 | Ver permisos y coincidencias locales | Cualquier carpeta | `memory-sync rules status` |
 | Sincronizar `MEMORY.md` y demás notas | Dentro del proyecto | `memory-sync sync` |

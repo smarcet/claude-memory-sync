@@ -50,6 +50,6 @@ PY
 else
   echo "Existing wrapper preserved: $WRAPPER"
 fi
-echo "Installed marketplace version 1.3.2. Restart Claude Code, check claude plugin list."
+echo "Installed marketplace version 1.3.3. Restart Claude Code, check claude plugin list."
 echo "CLI: bash '$CLI' status"
 echo "Add ~/.local/bin to PATH if needed. Global rules and encrypted sessions require explicit authorization."
