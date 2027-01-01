@@ -22,6 +22,8 @@ DATA = Path(os.environ.get("CLAUDE_MEMORY_SYNC_HOME", str(HOME / ".local/share/c
 CONFIG = DATA / "config.json"
 MAX_FILE = 256 * 1024
 MAX_FILES = 1000
+RULE_PATTERN = "fn-*.md"
+RULE_CLI_WAIT = 120
 SECRET = re.compile(rb"(?i)(-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:ghp_|github_pat_|sk-ant-|xox[baprs]-|AKIA)[A-Za-z0-9_-]{12,}|(?:password|api[_-]?key|client[_-]?secret|access[_-]?token)\s*[:=]\s*[\x22\x27]?[A-Za-z0-9_./+@=-]{12,}|https?://[^\s/:]+:[^\s/@]+@|bearer\s+[A-Za-z0-9._~-]{16,})")
 PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 class SyncError(Exception):
@@ -227,12 +229,52 @@ def rule_name(name):
         raise SyncError("Rule must be an exact lower-case Markdown filename inside rules/")
     return name
 
+def rule_pattern_mode(cfg):
+    return cfg.get("global_rule_patterns", {}).get(RULE_PATTERN)
+
+
+def rules_enabled(cfg):
+    return bool(cfg.get("global_rules") or rule_pattern_mode(cfg) in ("local", "both"))
+
+
+def matches_rule_pattern(cfg, name):
+    # The pattern is deliberately narrow. Never evaluate arbitrary glob paths.
+    return (rule_pattern_mode(cfg) in ("local", "both")
+            and name not in cfg.get("global_rule_excluded", [])
+            and re.fullmatch(r"fn-[a-z0-9_-]{1,117}\.md", name) is not None)
+
+
+def discover_rules(cfg, root):
+    safe_path(root)
+    if not root.exists():
+        return set()
+    if not root.is_dir():
+        raise SyncError("Rules path is not a directory")
+    return {p.name for p in root.iterdir() if matches_rule_pattern(cfg, p.name)
+            and not p.is_symlink() and p.is_file()}
+
+
+def rule_scope(cfg, shared, statepath):
+    names = {rule_name(x) for x in cfg.get("global_rules", [])}
+    if rule_pattern_mode(cfg) in ("local", "both"):
+        names.update(discover_rules(cfg, config_dir()/"rules"))
+        if rule_pattern_mode(cfg) == "both":
+            names.update(discover_rules(cfg, shared))
+        # A missing copy must still cause a deletion conflict on a later sync.
+        if statepath.exists():
+            names.update(n for n in read_json(statepath) if matches_rule_pattern(cfg, n))
+    if len(names) > MAX_FILES:
+        raise SyncError("Too many authorized rules")
+    return sorted(names - set(cfg.get("global_rule_excluded", [])))
+
+
 def rules_tree(root, names):
     safe_path(root)
     if root.exists() and not root.is_dir():
         raise SyncError("Rules path is not a directory")
     entries = [p.name for p in root.iterdir()] if root.exists() else []
     result = {}
+    total = 0
     for name in names:
         rule_name(name)
         if any(entry.casefold() == name.casefold() and entry != name for entry in entries):
@@ -249,6 +291,9 @@ def rules_tree(root, names):
             data.decode("utf-8")
         except UnicodeDecodeError:
             raise SyncError("Non-UTF8 rule: " + name)
+        total += len(data)
+        if total > 20 * 1024 * 1024:
+            raise SyncError("Authorized rules exceed 20 MiB")
         result[name] = data
     return result
 
@@ -348,13 +393,19 @@ def prepare(repo, cfg, timeout=12):
 
 def push(repo, cfg, timeout=12):
     # A previous connection failure may have left unpublished commits. Never
-    # send them via an unrelated hook after session consent has been revoked.
+    # send them via an unrelated hook after session or rule consent has been revoked.
     heads = git(repo, "rev-parse", "HEAD", "FETCH_HEAD").stdout.splitlines()
     if len(heads)==2 and heads[0]==heads[1]:
         return
     changes = git(repo, "log", "-m", "--no-renames", "--no-show-signature",
-                  "--format=", "--name-only", "-z", "FETCH_HEAD..HEAD", "--", "sessions/").stdout
+                  "--format=", "--name-only", "-z", "FETCH_HEAD..HEAD", "--", "sessions/", "global/rules/").stdout
     for path in set(changes.split("\0")) - {""}:
+        if path.startswith("global/rules/"):
+            name = rule_name(path[len("global/rules/"):])
+            if (name in cfg.get("global_rule_excluded", []) or
+                    (name not in cfg.get("global_rules", []) and not matches_rule_pattern(cfg, name))):
+                raise SyncError("Unpublished global rule no longer authorized. Review the private clone before pushing.")
+            continue
         parts = path.split("/")
         if len(parts) >= 2 and parts[-2].endswith(".parts"):
             parts.pop()
@@ -387,12 +438,12 @@ def global_state(cfg):
     return DATA/"state"/("rules-"+hashlib.sha256((cfg["destination_id"]+"\0"+str(config_dir())).encode()).hexdigest()+".json")
 
 def global_scope(repo, cfg, prefer=None, selected=None):
-    names = sorted(set(rule_name(x) for x in cfg.get("global_rules", [])))
-    if selected is not None and selected not in names:
-        raise SyncError("Rule not authorized on this machine")
     statepath = global_state(cfg)
     shared = repo/"global"/"rules"
     local = config_dir()/"rules"
+    names = rule_scope(cfg, shared, statepath)
+    if selected is not None and selected not in names:
+        raise SyncError("Rule not authorized on this machine")
     if not names:
         return {"changes":0,"conflicts":[],"imported":False}
     state, changes, conflicts, imported = reconcile(local, shared, statepath, DATA/"conflicts"/statepath.stem, prefer, selected, names=names)
@@ -426,9 +477,9 @@ def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, inc
                 if not include_global:
                     raise
                 log("Project skipped: "+str(e) if isinstance(e,SyncError) else "Project memory settings unavailable")
-        if not project_scope and not session_scope and not (global_only or (include_global and cfg.get("global_rules"))):
+        if not project_scope and not session_scope and not (global_only or (include_global and rules_enabled(cfg))):
             return result
-        if global_only and not cfg.get("global_rules"):
+        if global_only and not rules_enabled(cfg):
             result["global"] = {"changes":0,"conflicts":[],"imported":False}
             return result
         repo = Path(cfg["clone"]).resolve()
@@ -453,7 +504,7 @@ def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, inc
                 if not include_global or git(repo,"status","--porcelain").stdout.strip():
                     raise
                 log("Project memory skipped: "+(str(e) if isinstance(e,SyncError) else type(e).__name__))
-        if global_only or (include_global and cfg.get("global_rules")):
+        if global_only or (include_global and rules_enabled(cfg)):
             try:
                 result["global"] = global_scope(repo,cfg,prefer if global_only else None,selected if global_only else None)
             except SyncError as e:
@@ -469,28 +520,55 @@ def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, inc
         push(repo,cfg)
         return result
 
+def rules_status(cfg):
+    result = {"allowed": sorted(cfg.get("global_rules", [])),
+              "patterns": cfg.get("global_rule_patterns", {}),
+              "excluded": sorted(cfg.get("global_rule_excluded", [])),
+              "directory": str(config_dir()/"rules"), "global_state": str(global_state(cfg))}
+    if rule_pattern_mode(cfg) in ("local", "both"):
+        result["matched_local"] = sorted(discover_rules(cfg, config_dir()/"rules"))
+    print(json.dumps(result, indent=2))
+
+
 def edit_rules(args):
-    with locked(3):
+    if args.action == "status":
+        # save_json publishes each configuration atomically. Reads need no Git lock.
+        rules_status(read_json(CONFIG))
+        return
+    with locked(RULE_CLI_WAIT):
         cfg = read_json(CONFIG)
         names = set(cfg.get("global_rules", []))
-        if args.action == "status":
-            print(json.dumps({"allowed":sorted(names),"directory":str(config_dir()/"rules"),"global_state":str(global_state(cfg))},indent=2))
-            return
-        requested = {rule_name(x) for x in args.names}
-        if args.action == "allow":
-            # Enrollment is explicit and per-machine. Remote cannot add new names.
-            rules_tree(config_dir()/"rules",requested)
-            names |= requested
+        excluded = set(cfg.get("global_rule_excluded", []))
+        patterns = dict(cfg.get("global_rule_patterns", {}))
+        if args.action in ("allow-pattern", "exclude-pattern"):
+            if args.pattern != RULE_PATTERN:
+                raise SyncError("Only the quoted pattern 'fn-*.md' is supported")
+            if args.action == "allow-pattern":
+                patterns[RULE_PATTERN] = "both" if args.include_remote else "local"
+            else:
+                patterns.pop(RULE_PATTERN, None)
         else:
-            names -= requested
+            requested = {rule_name(x) for x in args.names}
+            if args.action == "allow":
+                rules_tree(config_dir()/"rules", requested)
+                names |= requested
+                excluded -= requested
+            elif args.action == "exclude":
+                names -= requested
+                excluded |= requested
+        cfg["global_rule_patterns"] = patterns
+        cfg["global_rule_excluded"] = sorted(excluded)
+        cfg["global_rules"] = sorted(names)
         statepath = global_state(cfg)
         if statepath.exists():
             state = read_json(statepath)
-            # Re-enrollment is treated as a fresh comparison, not an overwrite.
-            save_json(statepath,{k:v for k,v in state.items() if k in names})
-        cfg["global_rules"] = sorted(names)
-        save_json(CONFIG,cfg)
-        print(json.dumps({"allowed":sorted(names)},indent=2))
+            # Re-enrollment of a revoked rule is a fresh comparison. Other
+            # automatically discovered files keep their three-way baseline.
+            save_json(statepath, {k:v for k,v in state.items()
+                                  if k in names or matches_rule_pattern(cfg, k)})
+        save_json(CONFIG, cfg)
+        rules_status(cfg)
+
 
 def hook():
     try:
@@ -613,6 +691,12 @@ def main():
     for action in ("allow","exclude"):
         gp = gs.add_parser(action)
         gp.add_argument("names",nargs="+")
+    pattern = gs.add_parser("allow-pattern", help="Discover current and future local fn-*.md files")
+    pattern.add_argument("pattern", choices=[RULE_PATTERN])
+    pattern.add_argument("--include-remote", action="store_true",
+                          help="Also trust new matching instructions from the private repository")
+    disable = gs.add_parser("exclude-pattern", help="Stop discovery and keep exact filename grants")
+    disable.add_argument("pattern", choices=[RULE_PATTERN])
     gr = gs.add_parser("sync")
     gr.add_argument("--prefer",choices=["local","remote"])
     gr.add_argument("--file")
@@ -627,14 +711,14 @@ def main():
     if args.cmd=="init":
         init(args)
     elif args.cmd=="version":
-        print("1.2.3")
+        print("1.2.4-rc.1")
     elif args.cmd=="sessions":
         return session_sync.command(sys.modules[__name__],args)
     elif args.cmd=="rules":
         if args.action == "sync":
             if bool(args.prefer) != bool(args.file):
                 p.error("--prefer and --file must be used together")
-            result = sync(None,global_only=True,wait=3,prefer=args.prefer,selected=rule_name(args.file) if args.file else None)["global"]
+            result = sync(None,global_only=True,wait=RULE_CLI_WAIT,prefer=args.prefer,selected=rule_name(args.file) if args.file else None)["global"]
             print(json.dumps(result,indent=2))
             if result["conflicts"]:
                 sys.exit(3)
