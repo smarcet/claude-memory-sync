@@ -18,7 +18,7 @@ import session_sync
 def register(sub):
     actions = sub.add_parser("learning", help="Capture review decisions locally").add_subparsers(
         dest="action", required=True)
-    for verb in ("enable", "disable", "status", "list", "history", "approve", "reject", "sync", "backfill"):
+    for verb in ("enable", "disable", "status", "list", "history", "approve", "approve-all", "reject", "sync", "backfill"):
         cmd = actions.add_parser(verb)
         cmd.add_argument("--cwd", default=os.getcwd())
         if verb == "enable":
@@ -30,6 +30,10 @@ def register(sub):
             cmd.add_argument("id")
         if verb == "approve":
             cmd.add_argument("--replace", metavar="OLD_ID")
+        if verb in ("list", "approve-all"):
+            cmd.add_argument("--all", action="store_true", help="All authorized projects with learning enabled")
+        if verb == "approve-all":
+            cmd.add_argument("--dry-run", action="store_true", help="Preview explicit decisions locally without writes")
         if verb == "backfill":
             cmd.add_argument("--dry-run", action="store_true")
             source = cmd.add_mutually_exclusive_group()
@@ -144,6 +148,16 @@ def hold(item, why, previous=None):
     item.update(status="pending", hold=why, replaces=previous)
 
 
+def extend_index(before, name, topic):
+    after = before or b""
+    if ("(" + name + ")").encode() not in after:
+        link = "- [Review decision on " + topic + "](" + name + ")\n"
+        after += (b"\n" if after and not after.endswith(b"\n") else b"") + link.encode()
+        if len(after) > 25000 or len(after.splitlines()) > 200:
+            return None
+    return after
+
+
 def apply(m, cfg, root, ledger, item, replace=None):
     """Run under the Git lock after reconciliation. Never guess at file ownership."""
     content = render(m, item)
@@ -163,12 +177,9 @@ def apply(m, cfg, root, ledger, item, replace=None):
     if project:
         index = m.safe_path(folder, "MEMORY.md")
         before = read_note(m, index)
-        after = before or b""
-        if ("(" + dest.name + ")").encode() not in after:
-            link = "- [Review decision on " + item["topic"] + "](" + dest.name + ")\n"
-            after += (b"\n" if after and not after.endswith(b"\n") else b"") + link.encode()
-            if len(after) > 25000 or len(after.splitlines()) > 200:
-                return hold(item, "Review the full memory index before adding a link")
+        after = extend_index(before, dest.name, item["topic"])
+        if after is None:
+            return hold(item, "Review the full memory index before adding a link")
     if read_note(m, dest) != old or (project and read_note(m, index) != before):
         return hold(item, "Concurrent memory edit")
     if item["id"] != prior:
@@ -372,6 +383,9 @@ def backfill_all(m, args):
 
 
 def command(m, args):
+    if args.action == "approve-all" or (args.action == "list" and getattr(args, "all", False)):
+        import learning_batch
+        return learning_batch.command(m, args)
     if args.action in ("enable", "disable"):
         result = configure(m, args)
     elif args.action == "backfill" and args.all:
