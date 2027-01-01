@@ -280,15 +280,25 @@ def source_revision(m, root):
     p = m.git(root, "rev-parse", "--verify", "HEAD", check=False)
     return p.stdout.strip() if p.returncode == 0 else None
 
-def snapshot(m,repo,cfg,root,ident,session,event=None,job=None):
-    s=authorize(cfg,ident)
+def snapshot(m,repo,cfg,root,ident,session,job=None):
+    # For the CLI and the queue worker: a transcript of any supported size,
+    # found by its session id.
+    device=device_id(authorize(cfg,ident)["device"])
     session=sid(session)
-    device=device_id(s["device"])
-    path=native_path(m,root,session,event)
+    return _publish_snapshot(m,repo,cfg,root,ident,session,device,native_path(m,root,session),MAX_SESSION,job)
+
+def snapshot_from_hook(m,repo,cfg,root,ident,event,job):
+    # For Stop and SessionEnd: the transcript the hook names, and only when it
+    # fits in one file. A larger one belongs to the queue.
+    device=device_id(authorize(cfg,ident)["device"])
+    session=sid(event.get("session_id"))
+    return _publish_snapshot(m,repo,cfg,root,ident,session,device,native_path(m,root,session,event),HOOK_LIMIT,job)
+
+def _publish_snapshot(m,repo,cfg,root,ident,session,device,path,limit,job):
     if not path.exists():
         raise SessionError("Native transcript does not exist yet")
     dest=m.safe_path(repo/"sessions"/ident/session/(device+".jsonl.age"))
-    data=read_transcript(m,path,session,HOOK_LIMIT if event is not None else MAX_SESSION)
+    data=read_transcript(m,path,session,limit)
     # The source checkout can move while a worker waits for the network.
     revision = job["revision"] if job and "revision" in job else source_revision(m, root)
     identity_path,recipient=key(m,cfg)
