@@ -185,11 +185,17 @@ def compressed_blocks(data):
     for offset in range(0,len(buffer),PART_SIZE):
         yield bytes(buffer[offset:offset+PART_SIZE])
 
-def encode_snapshot(m, ident, session, device, revision, data, identity_path, recipient, published=None):
+def encode_snapshot(m, ident, session, device, revision, data, identity_path, recipient,
+                    published_blocks, published_parts):
     # Keep schema 1 byte-compatible for ordinary sessions. Schema 2 stores the
     # first gzip block and an ordered list of ciphertext hashes inside age.
+    # published_blocks and published_parts describe the multipart copy already
+    # published: the SHA-256 of each stored gzip block and the ciphertext hash
+    # of each part. Both are empty when there is none.
+    # Returns the manifest, the parts to write by number, and how many parts
+    # the copy has.
     if len(data)<=HOOK_LIMIT:
-        return seal(pack(ident,session,device,revision,data),identity_path,recipient), []
+        return seal(pack(ident,session,device,revision,data),identity_path,recipient), {}, 0
     blocks=compressed_blocks(data)
     first=next(blocks)
     # A transcript that only grows keeps its leading gzip blocks. Their
@@ -197,23 +203,24 @@ def encode_snapshot(m, ident, session, device, revision, data, identity_path, re
     # encrypting them again would store the same content under new Git blobs.
     # Compare against the blocks actually decrypted from the published copy:
     # another zlib build may compress the same text differently.
-    old_blocks,old_parts=published or ([],[])
-    parts,hashes=[],[]
-    for index,block in enumerate(blocks,1):
-        if index<len(old_blocks) and index<=len(old_parts) and old_blocks[index]==m.digest(block):
-            parts.append(None)  # The published file stays as it is.
-            hashes.append(old_parts[index-1])
+    sealed,hashes={},[]
+    for number,block in enumerate(blocks,1):
+        if (number<len(published_blocks) and number<=len(published_parts)
+                and published_blocks[number]==m.digest(block)):
+            hashes.append(published_parts[number-1])  # The published file stays as it is.
         else:
-            sealed=seal(block,identity_path,recipient)
-            parts.append(sealed)
-            hashes.append(m.digest(sealed))
+            sealed[number]=seal(block,identity_path,recipient)
+            hashes.append(m.digest(sealed[number]))
     meta={"schema":2, "project":ident, "session":session, "device":device,
           "revision":revision, "codec":"gzip", "bytes":len(data), "sha256":m.digest(data),
           "parts":hashes}
     payload=json.dumps(meta,sort_keys=True).encode()+b"\n"+first
-    return seal(payload,identity_path,recipient), parts
+    return seal(payload,identity_path,recipient), sealed, len(hashes)
 
-def expand_snapshot(m, path, identity_path, meta, first, reader=encrypted_file, blocks=None):
+def expand_snapshot(m, path, identity_path, meta, first, reader=encrypted_file):
+    # Returns the transcript and the SHA-256 of each stored gzip block: the
+    # one inside the manifest first, then one for each part.
+    blocks=[]
     size=meta.get("bytes")
     hashes=meta.get("parts")
     if (meta.get("codec")!="gzip" or type(size) is not int or not 0<size<=MAX_SESSION
@@ -232,8 +239,7 @@ def expand_snapshot(m, path, identity_path, meta, first, reader=encrypted_file, 
             block=age_run(["age","-d","-i",str(identity_path)],encrypted)
         if not block or len(block)>PART_SIZE:
             raise SessionError("Invalid compressed block size")
-        if blocks is not None:
-            blocks.append(m.digest(block))
+        blocks.append(m.digest(block))
         try:
             # Avoid allocating the full declared output size for an invalid stream.
             while block:
@@ -246,18 +252,29 @@ def expand_snapshot(m, path, identity_path, meta, first, reader=encrypted_file, 
     data=out.getvalue()
     if not stream.eof or len(data)!=size or m.digest(data)!=meta.get("sha256"):
         raise SessionError("Incomplete or corrupt compressed session")
-    return data
+    return data,blocks
 
-def decrypt(m,cfg,path,ident,session,device,reader=encrypted_file,blocks=None):
-    # blocks, when given, receives the SHA-256 of each gzip block of a multipart copy.
+def _open_snapshot(m,cfg,path,ident,session,device,reader):
+    # The steps decrypt() and decrypt_with_blocks() share. A copy in one file
+    # has no stored gzip blocks.
     ciphertext=reader(m,path)
     identity_path,_=key(m,cfg)
     payload=age_run(["age","-d","-i",str(identity_path)],ciphertext)
     meta,data=unpack(payload,ident,session,device)
+    blocks=[]
     if meta["schema"]==2:
-        data=expand_snapshot(m,path,identity_path,meta,data,reader,blocks)
+        data,blocks=expand_snapshot(m,path,identity_path,meta,data,reader)
     validate_transcript(data)
+    return meta,data,blocks
+
+def decrypt(m,cfg,path,ident,session,device,reader=encrypted_file):
+    meta,data,_=_open_snapshot(m,cfg,path,ident,session,device,reader)
     return meta,data
+
+def decrypt_with_blocks(m,cfg,path,ident,session,device):
+    # Also returns the SHA-256 of each stored gzip block, for snapshot() to
+    # tell which published parts the next update can keep.
+    return _open_snapshot(m,cfg,path,ident,session,device,encrypted_file)
 
 def source_revision(m, root):
     p = m.git(root, "rev-parse", "--verify", "HEAD", check=False)
@@ -278,7 +295,7 @@ def snapshot(m,repo,cfg,root,ident,session,event=None,job=None):
     meta={}
     published=[]
     if dest.exists():
-        meta,old=decrypt(m,cfg,dest,ident,session,device,blocks=published)
+        meta,old,published=decrypt_with_blocks(m,cfg,dest,ident,session,device)
         if old==data and meta.get("revision")==revision:
             return {"session":session,"device":device,"changed":False}
         if old.startswith(data) and old!=data:
@@ -287,24 +304,25 @@ def snapshot(m,repo,cfg,root,ident,session,event=None,job=None):
             raise SessionError("Divergent local transcript; keep existing snapshot, resume as a fork")
         del old
     # Check the complete encrypted set before writing to the private clone.
-    encrypted,parts=encode_snapshot(m,ident,session,device,revision,data,identity_path,recipient,
-                                    (published,meta["parts"]) if meta.get("schema")==2 else None)
+    previous_parts=meta["parts"] if meta.get("schema")==2 else []
+    encrypted,sealed,count=encode_snapshot(m,ident,session,device,revision,data,identity_path,recipient,
+                                           published,previous_parts)
     del data
     paths=[dest.relative_to(repo).as_posix()]
     parts_dir=m.safe_path(dest.parent/(device+".parts"))
-    previous=len(meta.get("parts",[])) if meta.get("schema")==2 else 0
+    previous=len(previous_parts)
     changes=[]
-    for i in range(1,max(previous,len(parts))+1):
+    for i in range(1,max(previous,count)+1):
         part=m.safe_path(parts_dir,f"{i:04d}.age")
         if i>previous and part.exists():
             raise SessionError("Unexpected file at session part path")
         paths.append(part.relative_to(repo).as_posix())
         changes.append(part)
-    for i,part in enumerate(changes):
-        if i>=len(parts):
+    for number,part in enumerate(changes,1):
+        if number>count:
             part.unlink()
-        elif parts[i] is not None:
-            m.atomic(part,parts[i])
+        elif number in sealed:
+            m.atomic(part,sealed[number])
     m.atomic(dest,encrypted)
     m.commit_scope(repo,paths,"session: "+ident+" "+session)
     m.log("Session snapshot synchronized: "+ident+" "+session)
