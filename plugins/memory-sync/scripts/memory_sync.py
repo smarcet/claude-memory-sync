@@ -522,7 +522,7 @@ def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, inc
         if session_scope and not defer_session and event.get("hook_event_name") in ("Stop","SessionEnd"):
             root,ident=session_scope
             try:
-                result["session"]=session_sync.snapshot(sys.modules[__name__],repo,cfg,root,ident,event.get("session_id"),event,job)
+                result["session"]=session_sync.snapshot_from_hook(sys.modules[__name__],repo,cfg,root,ident,event,job)
             except (session_sync.SessionError,SyncError,OSError,ValueError,KeyError) as e:
                 log("Session skipped: "+(str(e) if isinstance(e,(SyncError,session_sync.SessionError)) else type(e).__name__))
         push(repo,cfg)
