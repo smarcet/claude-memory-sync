@@ -1,8 +1,10 @@
-# Claude Memory Sync 1.2.3
+# Claude Memory Sync 1.2.4-rc.1
 
 Keep Claude Code's native project memory, selected global rules, and optional encrypted session transcripts in sync between Ubuntu and macOS. The plugin uses a private GitHub repository and Claude Code hooks. It runs locally without an MCP server, embeddings, or a separate AI model.
 
 [Install](#install-on-each-machine) · [Upgrade](#upgrade-an-existing-installation) · [Automatic uploads](#how-automatic-sync-works) · [Share global rules](#share-global-rules) · [Set up encrypted sessions](#set-up-encrypted-sessions) · [Read session counts](#read-the-session-counts) · [Upload existing conversations](#5-upload-existing-conversations) · [Resolve conflicts](#resolve-memory-conflicts) · [Check Quality Layer](#check-compatibility-with-quality-layer)
+
+**Local preview based on 1.2.3.** Enable [automatic discovery of FN rules](#automatically-discover-fn-rules) once per computer. Rule updates wait up to two minutes for a busy sync. The Claude hook definitions and their wait times stay unchanged.
 
 ## Quick start on two computers
 
@@ -44,7 +46,7 @@ For future handoffs, wait for the last turn to sync, then run just `memory-sync 
 | Data | What you authorize | Storage in the private repository |
 | --- | --- | --- |
 | Project memory | Git projects under the roots you choose | Plaintext Markdown under `projects/<host>/<owner>/<repo>/memory/` |
-| Global rules | Individual filenames on each machine | Plaintext Markdown under `global/rules/` |
+| Global rules | Exact filenames or an optional FN pattern per machine | Plaintext Markdown under `global/rules/` |
 | Sessions | A separate opt-in for eligible projects | Transcripts encrypted with [age](https://github.com/FiloSottile/age) under `sessions/<host>/<owner>/<repo>/` |
 
 **The plugin encrypts session snapshots only.** Review what you are allowed to store in the destination. Even a file with no credentials can contain customer data or proprietary information. Get authorization before syncing work data to a personal repository.
@@ -61,7 +63,7 @@ The plugin does not sync project source files, uncommitted changes, Claude setti
 
 ## Install on each machine
 
-Download the [1.2.3 plugin ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.3/claude-memory-sync-1.2.3.zip), extract it, and open the `claude-memory-sync` directory that contains `install.sh`. You can also use a checkout of the plugin's source repository.
+Extract the supplied 1.2.4-rc.1 ZIP and open the `claude-memory-sync-1.2.4-rc.1` directory that contains `install.sh`.
 
 In the commands below, replace `YOUR_USER/claude-memory` with your **private storage repository** and `ORG/PROJECT` with a **work project**. Set `--root` to the directory that contains your local Git projects. Repeat `--root` if you keep projects in multiple directories.
 
@@ -110,7 +112,7 @@ bash "$CLI" version
 
 ## Upgrade an existing installation
 
-On each machine, wait for the latest sync to finish and close Claude Code. Extract the [1.2.3 plugin ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.2.3/claude-memory-sync-1.2.3.zip) into a fresh directory. Run these commands from the directory containing `install.sh`.
+On each machine, wait for the latest sync to finish and close Claude Code. Extract the supplied 1.2.4-rc.1 ZIP into a fresh directory. Run these commands from the directory containing `install.sh`.
 
 ```bash
 bash install.sh --upgrade
@@ -118,7 +120,7 @@ memory-sync version
 claude plugin list
 ```
 
-Confirm that the CLI and installed plugin both report **1.2.3**, then restart Claude Code. Versions before 1.2.2 cannot restore transcripts larger than 16 MiB.
+Confirm that the CLI and installed plugin both report **1.2.4-rc.1**, then restart Claude Code. Versions before 1.2.2 cannot restore transcripts larger than 16 MiB.
 
 The upgrade keeps the marketplace, private clone, project roots, rules, session permissions, device identity, and hook definitions. If sessions already work, keep your existing key and skip `init` and `sessions enable`. To add a new project, run `memory-sync sessions allow` inside its checkout on each computer.
 
@@ -260,7 +262,36 @@ The default data directory is `~/.local/share/claude-memory-sync/`. If you set `
 
 Each machine starts with an empty list of authorized rules. Choose only files you own and are allowed to share. Leave rules managed by Quality Layer or other tools out of this list.
 
-Rules live in `~/.claude/rules/` or `$CLAUDE_CONFIG_DIR/rules/`. Use exact lowercase Markdown filenames. Paths, subdirectories, wildcards, and symlinks are rejected. Files in the remote repository cannot grant themselves permission to sync.
+Rules live in `~/.claude/rules/` or `$CLAUDE_CONFIG_DIR/rules/`. For individual grants, use exact lowercase Markdown filenames. Paths, subdirectories, wildcards, and symlinks are rejected by the filename commands.
+
+### Automatically discover FN rules
+
+After upgrading, run this once on the sending computer. The single quotes pass the pattern to the plugin without shell expansion. Run the commands from any directory.
+
+```bash
+memory-sync rules allow-pattern 'fn-*.md'
+memory-sync rules status
+memory-sync rules sync
+```
+
+This authorizes **current and future local matches** in the top level of the configured rules directory. After `fn-`, use 1 to 117 lowercase ASCII letters, digits, hyphens or underscores, then `.md`. Other patterns, including `*.md`, are refused. Check that only your own files use this prefix. The plugin cannot identify who owns a file. Rules are plaintext in the private repository. You can exclude a filename before authorizing the pattern.
+
+Discovery runs during the next successful Claude Code sync hook or `memory-sync rules sync`. There is no background file watcher. If a new file is created while Claude is closed, it waits for the next sync. The default pattern discovers local filenames. Matching files already present locally still sync in both directions, with conflict detection. New names that only exist remotely are left alone.
+
+To receive future matching rules automatically, use the following option on each receiving computer that trusts instructions from **all writers to the private repository**. This also enables local discovery. Restart Claude to load imported rules.
+
+```bash
+memory-sync rules allow-pattern 'fn-*.md' --include-remote
+memory-sync rules sync
+```
+
+To opt out of discovering new remote names, repeat the first command without `--include-remote`. Already imported files remain local. The `patterns` field in `rules status` shows `local` or `both`. The `allowed` field lists explicit names. The `matched_local` field lists local candidates when the pattern is active. Check the sync result for conflicts or validation errors.
+
+To keep one file private, run `memory-sync rules exclude fn-private.md`. It stays excluded until explicitly reauthorized with `memory-sync rules allow fn-private.md`. Exclusions set before this preview were not recorded by older versions. Reapply them before enabling the pattern. To disable automatic discovery, run `memory-sync rules exclude-pattern 'fn-*.md'`. Exact filename grants remain active. Exclusion leaves existing files and Git history intact.
+
+If another synchronization is running, manual rule edits and sync commands wait for the lock for up to 120 seconds. If the wait expires, let the active transfer finish and retry. Keep the lock file in place. You can read `memory-sync rules status` while the lock is held. If an interrupted upload left an unpublished rule that you later excluded, review the private clone before pushing.
+
+### Authorize individual filenames
 
 Replace the example filenames with your own. Authorize the same names on both machines, even if the receiving machine does not have the files yet.
 
@@ -521,7 +552,7 @@ The queue runs through Claude Memory Sync's existing hooks. Its worker processes
 - Review imported memory and rules as carefully as local instructions. The plugin labels an imported memory index as historical context. Its contents can still influence Claude.
 - Memory and rule checks reject symlinks, non-regular files, invalid UTF-8, files over 256 KiB, and some common credential patterns. Each project memory tree is limited to 1,000 files and 20 MiB. These checks cannot detect every secret or identify all customer data.
 - If an upload is delayed, check `memory-sync sessions status` on the sending machine. Inspect `queue`, `unknown_sessions`, any `error` field, and the local `sync.log`. If Git or SSH access failed, restore connectivity and run `memory-sync sessions flush` in the project. Keep native transcripts in place during retries.
-- If you revoked permission after an interrupted push, inspect `git status -sb` and `git log --oneline --name-only @{upstream}..HEAD` inside the **private memory clone**. The plugin blocks pushes containing unauthorized session history, even when a later sync concerns only memory or rules. Keep a secure backup and review those commits before deciding what to publish.
+- If you revoked permission after an interrupted push, inspect `git status -sb` and `git log --oneline --name-only @{upstream}..HEAD` inside the **private memory clone**. The plugin blocks pushes containing unauthorized session or global rule history, even when a later sync concerns only memory or rules. Keep a secure backup and review those commits before deciding what to publish.
 - If Git reports a dirty or diverged memory clone, review its status, changes, and history before retrying. Avoid force-pushing or rewriting shared history to resolve a sync problem.
 - Store local backups, logs, queue metadata, comparison caches, conflict copies, and decrypted session files securely. The plugin publishes only through its dedicated Git clone.
 
