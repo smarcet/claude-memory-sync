@@ -1,14 +1,14 @@
 # Claude Memory Sync · Guía de operación
 
-[English](RUNBOOK.md) · [README](README.md) · [Versión documentada](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.1)
+[English](RUNBOOK.md) · [README](README.md) · [Versión documentada](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.2)
 
-**Ubuntu y macOS · 1.3.1** · [Referencia de comandos](#referencia-de-comandos)
+**Ubuntu y macOS · 1.3.2** · [Referencia de comandos](#referencia-de-comandos)
 
-[Sincronizar todo](#sincronizar-todo) · [Reglas globales](#reglas-globales) · [Decisiones de revisión](#decisiones-de-revisión) · [Cambiar de equipo](#cambiar-de-equipo) · [Actualizar](#actualizar) · [Instalar](#instalar) · [Activar sesiones](#activar-sesiones) · [Verificar](#verificar) · [Resolver errores](#resolver-errores)
+[Aprobar por lote](#aprobar-decisiones-de-todos-los-proyectos) · [Sincronizar todo](#sincronizar-todo) · [Reglas globales](#reglas-globales) · [Decisiones de revisión](#decisiones-de-revisión) · [Cambiar de equipo](#cambiar-de-equipo) · [Actualizar](#actualizar) · [Instalar](#instalar) · [Activar sesiones](#activar-sesiones) · [Verificar](#verificar) · [Resolver errores](#resolver-errores)
 
 ## Uso diario
 
-Con la 1.3.1 instalada, desde cualquier carpeta de Ubuntu o macOS ejecutá un solo comando.
+Con la 1.3.2 instalada, desde cualquier carpeta de Ubuntu o macOS ejecutá un solo comando.
 
 ```bash
 memory-sync sync-all
@@ -18,7 +18,7 @@ memory-sync sync-all
 
 **La primera vez**, revisá `memory-sync sync-all --dry-run` antes del envío. Si habilitaste sesiones, también puede subir conversaciones antiguas cifradas. Para sincronizar solo las memorias de los proyectos, usá `memory-sync sync-all --memory-only`.
 
-**Cómo saber si terminó.** Buscá `"ok": true` y `"dry_run": false`. En `summary`, verificá que `sessions_pending`, `sessions_unchecked` y `queued` estén en cero. Si `learning_pending` es mayor que cero, hay decisiones para revisar. [Ver el detalle](#comprobar-el-resultado).
+**Cómo saber si terminó.** Buscá `"ok": true` y `"dry_run": false`. En `summary`, verificá que `sessions_pending`, `sessions_unchecked` y `queued` estén en cero. Si `learning_pending` es mayor que cero, [revisá los pendientes](#aprobar-decisiones-de-todos-los-proyectos). [Ver el detalle](#comprobar-el-resultado).
 
 ## Actualizar
 
@@ -35,11 +35,34 @@ claude plugin list
 
 Comprobá la versión y reiniciá Claude. Se conservan permisos, claves y configuración. No hace falta repetir la instalación inicial ni volver a autorizar los proyectos.
 
-Para instalar específicamente la versión 1.3.1, usá el [ZIP de la versión](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.1/claude-memory-sync-1.3.1.zip) en una carpeta nueva y ejecutá desde `bash install.sh --upgrade` en adelante.
+Para instalar específicamente la versión 1.3.2, usá el [ZIP de la versión](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.2/claude-memory-sync-1.3.2.zip) en una carpeta nueva y ejecutá desde `bash install.sh --upgrade` en adelante.
+
+## Aprobar decisiones de todos los proyectos
+
+Usá el equipo y el perfil de Claude donde capturaste las decisiones. Si ya tenés pendientes, empezá en el paso 2 desde cualquier carpeta. Se incluyen los proyectos autorizados con la captura activa. Si hay varios clones del mismo remoto, el historial se revisa una sola vez.
+
+**1. Recuperar decisiones anteriores (opcional).** Dentro de un proyecto autorizado, ejecutá `memory-sync learning backfill --all --dry-run`. Revisá `added` y `failed`. Si querés guardar los resultados para revisarlos, ejecutá `memory-sync learning backfill --all`. Este paso lee conversaciones locales y deja las propuestas en tu equipo.
+
+**2. Revisar sin publicar.** El listado incluye el texto de cada decisión y la ruta del proyecto. Mantenelo privado. La vista previa usa la copia local del repo privado y funciona sin conexión.
+
+```bash
+memory-sync learning list --all
+memory-sync learning approve-all --all --dry-run
+```
+
+Revisá `eligible` y `held` en `summary`. Las preferencias, las decisiones contradictorias sobre un tema y los archivos editados a mano requieren revisión individual. Una regla global necesita permiso para su archivo y puede afectar a todos los proyectos. Esta aprobación manual también cubre las decisiones globales explícitas si desactivaste la captura global automática.
+
+**3. Aprobar y publicar.** Si estás de acuerdo con todas las decisiones elegibles, ejecutá el bloque siguiente. El comando vuelve a evaluar el lote. Los nuevos pendientes y los cambios del remoto pueden modificar el resultado. Las decisiones aceptadas se publican en **Markdown en texto plano** aunque uses cifrado para las sesiones.
+
+```bash
+memory-sync learning approve-all --all
+```
+
+En `summary`, verificá `approved`, `held` y `errors`. Volvé a usar `memory-sync learning list --all` para ver qué queda. Podés [resolver un caso puntual](#recuperar-decisiones-anteriores) sin cambiar de carpeta con `memory-sync learning approve ID --cwd "/ruta/del/proyecto"`. Reemplazá el ID y la ruta por los del listado.
 
 ## Si learning list devuelve una lista vacía
 
-`[]` indica que no hay decisiones pendientes ni listas para procesar en ese proyecto y equipo. Para verificarlo, **entrá en la carpeta del proyecto de trabajo**. Desde el clon del plugin verías los datos del propio plugin.
+Con `memory-sync learning list --all`, `[]` significa que no hay decisiones pendientes ni listas para procesar en los proyectos incluidos de este equipo. Sin `--all` solo consultás el proyecto actual. Desde el clon del plugin verías los datos del propio plugin. Para investigar un caso, entrá en la carpeta del proyecto de trabajo.
 
 ```bash
 memory-sync learning status
@@ -48,7 +71,7 @@ memory-sync learning history
 
 - Verificá que `project` sea el repo esperado. `all_authorized_projects` indica el alcance del permiso. Los contadores corresponden al proyecto actual.
 - Si `enabled` es `false`, elegí [cómo activar la captura](#activar-la-captura). Si es `true`, los mensajes nuevos se procesan desde la activación.
-- Si querés buscar decisiones anteriores, probá `memory-sync learning backfill --dry-run`. Si `added` es mayor que cero, ejecutá `memory-sync learning backfill` y después `memory-sync learning list`. [Revisá cada decisión](#recuperar-decisiones-anteriores) antes de publicarla.
+- Para buscar decisiones anteriores en todos los proyectos, seguí el [paso 1 de la revisión por lote](#aprobar-decisiones-de-todos-los-proyectos).
 
 ## Sincronizar todo
 
@@ -87,7 +110,7 @@ El comando devuelve un único objeto JSON. Si usabas un script que leía una lí
 | `memory_changes`, `rule_changes` | Cuentan cambios en ambos sentidos. Cero puede indicar que ambas copias ya coinciden. |
 | `sessions_uploaded`, `sessions_pending`, `queued` | Para confirmar un envío completo buscá cero pendientes y cero en cola. Una misma sesión puede figurar en ambas cantidades. |
 | `sessions_unchecked` | Proyectos con permiso de sesiones cuya comparación quedó incompleta. Revisá `errors` antes de confiar en el conteo de pendientes. |
-| `learning_pending` | Revisá las decisiones con `memory-sync learning list` en cada proyecto de origen. Repetir la sincronización no las aprueba. |
+| `learning_pending` | Revisá los pendientes con `memory-sync learning list --all`. Repetir la sincronización no los aprueba. |
 | `conflicts`, `errors` | Buscá el detalle en `global`, `projects` y `errors`. |
 
 En la vista previa fijate en `global.local` y en los campos `memory.local` y `sessions.local` de cada proyecto cuando estén disponibles. Si falla un paso, un cero puede indicar que faltó verificar datos.
@@ -201,14 +224,14 @@ Una vez activada la captura, hacé la prueba en el equipo que conserva las conve
 memory-sync learning backfill --dry-run
 ```
 
-Para una sola conversación, agregá `--session UUID` con su identificador real. Para todos los proyectos detectados con captura habilitada, usá `memory-sync learning backfill --all --dry-run`. Revisá los proyectos y los contadores `added`, `duplicates` y `failed`. Después usá el mismo alcance sin `--dry-run`. Para el proyecto actual, ejecutá estos comandos.
+Para una sola conversación, agregá `--session UUID` con su identificador real. Para varios proyectos, seguí la [guía de aprobación por lote](#aprobar-decisiones-de-todos-los-proyectos). Si solo querés revisar este proyecto y el resultado de la vista previa es correcto, ejecutá estos comandos.
 
 ```bash
 memory-sync learning backfill
 memory-sync learning list
 ```
 
-**El backfill deja los resultados pendientes de aprobación local, incluso en modo automático.** Desde cada proyecto de origen, revisá el texto, el alcance y las reglas vigentes. Cuando haga falta intervenir, fijate en los campos `hold` y `replaces`. Elegí una acción y reemplazá los identificadores por los reales.
+**El backfill requiere aprobación incluso en modo automático.** Revisá el texto, el alcance y las reglas vigentes. Para aprobar las decisiones elegibles de un solo proyecto, usá `memory-sync learning approve-all --dry-run` y, tras verificar el resultado, `memory-sync learning approve-all`. Para resolver un caso individual, revisá `hold` y `replaces`. Elegí una acción y usá los identificadores reales.
 
 | Acción | Comando |
 | --- | --- |
@@ -349,6 +372,7 @@ Probá con datos descartables. Usá A como origen y B como destino. Luego invert
 | Reglas automáticas | Con `both` en A y B, creá una regla nueva `fn-prueba.md` con un comentario inocuo en A. Completá un turno y abrí una sesión nueva en B después de la subida. | La regla aparece en B. Reiniciá Claude para cargarla. Compará el contenido con GitHub. |
 | Notas | En un proyecto de prueba pedí que Claude guarde una marca única en memoria nativa. Verificá su ubicación con `/memory`. | El archivo llega al mismo proyecto en B. No aparece en un repo diferente. |
 | Sesión | En A decile una segunda marca sin guardarla en memoria. Esperá la subida automática. En B ejecutá `memory-sync sessions resume --latest` y preguntá por ella sin leer archivos. | Recupera la marca en una sesión nueva. Probá otro turno de vuelta a A. |
+| Aprobación por lote | En un perfil de prueba aislado, reuní una decisión explícita y una preferencia. Ejecutá la [vista previa y la aprobación](#aprobar-decisiones-de-todos-los-proyectos). | La vista previa no escribe archivos. Solo se publica la decisión explícita autorizada. La preferencia queda pendiente. |
 | Decisiones de revisión | En un proyecto de prueba en A, activá la revisión manual. Mandá el ejemplo de paginación y verificá la lista de pendientes. Aprobalo y abrí el mismo proyecto en B. | La nota se comparte recién al aprobarla. Repetir el backfill no la duplica. |
 | Sincronización completa | En un entorno de prueba con permisos acotados, prepará una nota y una regla autorizada. Ejecutá `memory-sync sync-all --dry-run` y después `memory-sync sync-all` desde una carpeta fuera de Git en A y luego en B. | La vista previa deja el remoto intacto. La nota y la regla llegan a B. Los archivos excluidos quedan fuera. |
 | Quality Layer | Compará `claude plugin list`, `/hooks` y el contenido de una regla administrada por Quality Layer antes y después. Ejecutá tu revisión habitual en una sesión nueva y otra retomada. | Siguen activos los controles anteriores y no aparecen reglas ajenas en el repo privado. |
@@ -361,6 +385,8 @@ Para probar los hooks, evitá `sync`, `sync-all` y `flush` durante la prueba. Pa
 | --- | --- |
 | `sync-all` devuelve código `3` | Revisá el detalle de errores y [conflictos](#diagnóstico-y-conflictos). Si falta un archivo en cola, verificá el proyecto, el perfil de Claude y la ubicación del original con `memory-sync sessions status` en origen. Conservá las copias y reintentá después de corregir la causa. |
 | `--memory-only` no puede subir commits anteriores | Revisá los commits sin publicar del clon privado. Este modo bloquea el envío cuando hay cambios previos fuera de su alcance. Verificá su contenido y los permisos antes de decidir qué subir. |
+| Quedan decisiones en `held` | El código `0` permite que queden casos para revisión. Verificá las reglas autorizadas, posibles cambios manuales o decisiones distintas sobre el mismo tema, incluso entre proyectos para una regla global. No autorices archivos de Quality Layer para resolver un bloqueo. |
+| `learning approve-all` termina con código `3` | Puede haber avances parciales. Consultá los errores y `memory-sync learning list --all` antes de reintentar. El código `1` puede indicar un problema de configuración. |
 | No aparece la decisión | Verificá el proyecto y la activación con `memory-sync learning status`. Revisá los pendientes y los permisos globales. Los patrones en inglés y español pueden omitir decisiones implícitas. Repetí la decisión en [formato explícito](#guardar-una-decisión). Las respuestas del asistente, las salidas de herramientas y un sí suelto no alcanzan. |
 | `Ambiguous Claude project folder` | Dos rutas detectadas pueden compartir carpeta de Claude, por ejemplo `a.b` y `a-b`. Se omiten para evitar mezclar datos. Revisá las rutas y las memorias antes de separar los clones. |
 | `Another memory sync is running` | Dejá terminar la transferencia. Los comandos manuales de reglas esperan hasta 120 s. Consultá `memory-sync rules status` y reintentá el comando que falló. No borres `sync.lock`. |
@@ -414,7 +440,10 @@ En cada equipo, procesá primero las colas que quieras conservar. Si activaste l
 | Mandar y recibir reglas autorizadas | Cualquier carpeta | `memory-sync rules sync` |
 | Ver permisos y coincidencias locales | Cualquier carpeta | `memory-sync rules status` |
 | Sincronizar `MEMORY.md` y demás notas | Dentro del proyecto | `memory-sync sync` |
-| Revisar decisiones pendientes | Proyecto de origen | `memory-sync learning list` |
+| Ver pendientes de todos los proyectos | Cualquier carpeta | `memory-sync learning list --all` |
+| Simular la aprobación por lote | Cualquier carpeta | `memory-sync learning approve-all --all --dry-run` |
+| Aprobar y publicar las decisiones elegibles | Cualquier carpeta | `memory-sync learning approve-all --all` |
+| Revisar decisiones pendientes de un proyecto | Proyecto de origen | `memory-sync learning list` |
 | Procesar decisiones nuevas y reintentar la sincronización | Proyecto de origen | `memory-sync learning sync` |
 | Buscar decisiones anteriores sin guardarlas | Proyecto de origen | `memory-sync learning backfill --dry-run` |
 | Ver conversaciones pendientes | Dentro del proyecto | `memory-sync sessions status` |
