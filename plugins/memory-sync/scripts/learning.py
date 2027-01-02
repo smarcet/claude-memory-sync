@@ -360,16 +360,16 @@ def run(m, args, cwd, event=None):
 def backfill_all(m, args):
     cfg = m.read_json(m.CONFIG)
     m.project(args.cwd, cfg)
-    seen = set()
+    from types import SimpleNamespace
+    batch = m.unified_sync.Batch(m, SimpleNamespace(memory_only=True, dry_run=True))
+    batch.discover()
+    if batch.errors or batch.cfg != cfg:
+        raise m.SyncError("Incomplete discovery. Check roots and ambiguous Claude project folders.")
     results = []
-    for cwd in m.discover(cfg["roots"]):
-        try:
-            root, ident = m.project(cwd, cfg)
-        except (m.SyncError, ValueError, OSError):
+    for root, row in batch.rows.items():
+        ident = row["project"]
+        if not policy(m, cfg, ident):
             continue
-        if root in seen or not policy(m, cfg, ident):
-            continue
-        seen.add(root)
         try:
             results.append(run(m, args, root))
         except (m.SyncError, session_sync.SessionError, OSError, ValueError, KeyError) as exc:

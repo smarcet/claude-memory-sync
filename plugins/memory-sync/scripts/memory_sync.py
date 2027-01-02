@@ -19,6 +19,9 @@ import session_queue
 import learning
 import unified_sync
 import rule_policy
+import diagnostics
+
+VERSION = "1.3.5"
 
 HOME = Path.home()
 DATA = Path(os.environ.get("CLAUDE_MEMORY_SYNC_HOME", str(HOME / ".local/share/claude-memory-sync"))).expanduser().resolve()
@@ -126,6 +129,11 @@ def slug(root):
     # Standard Claude Code on-disk path, not a public stable API.
     return re.sub(r"[^A-Za-z0-9-]", "-", str(root))
 
+def main_checkout(root):
+    common = Path(git(root, "rev-parse", "--git-common-dir").stdout.strip())
+    common = (root / common).resolve()
+    return common.parent if common.name == ".git" else root
+
 def native_memory(root, event=None, override=None):
     if override:
         p = Path(override).expanduser()
@@ -144,13 +152,7 @@ def native_memory(root, event=None, override=None):
     if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
         raise SyncError("Custom shared project directory; manual path required")
     projects = config / "projects"
-    main = root
-    common = Path(git(root, "rev-parse", "--git-common-dir").stdout.strip())
-    if not common.is_absolute():
-        common = root / common
-    common = common.resolve()
-    if common.name == ".git":
-        main = common.parent
+    main = main_checkout(root)
     expected = projects / slug(main) / "memory"
     other = projects / slug(root) / "memory"
     raw = (event or {}).get("transcript_path", "")
@@ -716,14 +718,23 @@ def init(args):
     save_json(CONFIG,cfg)
     print("Configured "+ident+"; no memories uploaded by setup.")
 
-def discover(roots):
-    for root in roots:
-        for base, dirs, files in os.walk(root, followlinks=False):
-            if ".git" in dirs or ".git" in files:
-                dirs[:] = []
-                yield Path(base)
-            else:
-                dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules","vendor")]
+def discover(roots, exclude=None, onerror=None):
+    """A checkout can contain other, independently authorized repositories."""
+    visited = set()
+    for entry in roots:
+        root = Path(entry).expanduser().resolve()
+        if exclude is not None and within(root, exclude):
+            continue
+        for base, dirs, files in os.walk(root, followlinks=False, onerror=onerror):
+            path = Path(base)
+            if path in visited or path == exclude:
+                dirs.clear()
+                continue
+            visited.add(path)
+            if (".git" in dirs or ".git" in files) and not (path / ".git").is_symlink():
+                yield path
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "vendor")
+                       and path / d != exclude]
 
 def main():
     p = argparse.ArgumentParser()
@@ -745,6 +756,7 @@ def main():
     batch.add_argument("--dry-run", action="store_true", help="Inventory local scopes and compare sessions without publishing")
     sub.add_parser("status")
     sub.add_parser("version")
+    diagnostics.register(sub)
     session_sync.register(sub)
     learning.register(sub)
     g = sub.add_parser("rules")
@@ -776,7 +788,9 @@ def main():
     if args.cmd=="init":
         init(args)
     elif args.cmd=="version":
-        print("1.3.4")
+        print(VERSION)
+    elif args.cmd=="doctor":
+        return diagnostics.command(sys.modules[__name__], args)
     elif args.cmd=="learning":
         return learning.command(sys.modules[__name__],args)
     elif args.cmd=="sessions":
