@@ -20,8 +20,9 @@ import learning
 import unified_sync
 import rule_policy
 import diagnostics
+import project_identity
 
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 
 HOME = Path.home()
 DATA = Path(os.environ.get("CLAUDE_MEMORY_SYNC_HOME", str(HOME / ".local/share/claude-memory-sync"))).expanduser().resolve()
@@ -97,6 +98,8 @@ def remote_id(url):
         if not m:
             raise SyncError("Remote has no network repository identity")
         host, path = m.group(1).lower(), m.group(2)
+    if host == "local":
+        raise SyncError("The local namespace is reserved for registered repositories")
     if host == "ssh.github.com":
         host = "github.com"
     parts = path.strip("/").removesuffix(".git").split("/")
@@ -110,20 +113,10 @@ def within(p, parent):
     return p == parent or parent in p.parents
 
 def project(cwd, cfg):
-    root = Path(git(cwd, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
-    roots = [Path(x).expanduser().resolve() for x in cfg["roots"]]
-    if not any(within(root, r) for r in roots):
-        raise SyncError("Project outside authorized roots")
-    ident = remote_id(git(root, "remote", "get-url", "origin").stdout)
-    if ident == cfg["destination_id"]:
-        raise SyncError("Memory repository excluded")
-    allowed = cfg.get("allowed", [])
-    if not cfg.get("all_under_roots") and ident not in allowed:
-        raise SyncError("Project is not authorized")
-    # Deny list takes precedence, even with all-under-roots.
-    if ident in cfg.get("excluded", []):
-        raise SyncError("Project excluded")
-    return root, ident
+    return project_identity.project(sys.modules[__name__], cwd, cfg)
+
+def project_grant(value):
+    return project_identity.grant(sys.modules[__name__], value)
 
 def slug(root):
     # Standard Claude Code on-disk path, not a public stable API.
@@ -391,7 +384,17 @@ def push(repo, cfg, timeout=12):
     changes = git(repo, "log", "-m", "--no-renames", "--no-show-signature",
                   "--format=", "--name-only", "-z", "FETCH_HEAD..HEAD", "--", "sessions/", "global/rules/", "projects/").stdout
     policy = None
+    checked = set()
     for path in set(changes.split("\0")) - {""}:
+        # A prior failed push may have left local-only snapshots in this clone.
+        # --authorize-all cannot override a removed or stale local registration.
+        if path.startswith(("projects/local/", "sessions/local/")):
+            ident = "/".join(path.split("/")[1:3])
+            if not project_identity.LOCAL.fullmatch(ident):
+                raise SyncError("Invalid unpublished local project path")
+            if ident not in checked:
+                project_identity.check_local_push(sys.modules[__name__], cfg, ident)
+                checked.add(ident)
         if path.startswith("projects/"):
             def belongs_to(ident):
                 return path.startswith("projects/" + ident + "/memory/")
@@ -692,9 +695,9 @@ def init(args):
         cfg = {"destination_id":ident, "clone":str(DATA/"repo"),"roots":[],"allowed":[],"excluded":[],"all_under_roots":False}
     cfg["roots"] = sorted(set(cfg["roots"]+[str(Path(x).expanduser().resolve()) for x in args.root]))
     cfg["all_under_roots"] = args.authorize_all or cfg["all_under_roots"]
-    cfg["allowed"] = sorted(set(cfg["allowed"]+[remote_id(x) for x in args.allow]))
+    cfg["allowed"] = sorted(set(cfg["allowed"]+[project_grant(x) for x in args.allow]))
     if not cfg["all_under_roots"] and not cfg["allowed"]:
-        raise SyncError("Specify --authorize-all or at least one --allow URL")
+        raise SyncError("Specify --authorize-all or at least one --allow URL or local/NAME")
     clone = Path(cfg["clone"])
     if not clone.exists():
         git(DATA,"clone","--",args.remote,str(clone),timeout=90)
@@ -756,6 +759,7 @@ def main():
     batch.add_argument("--dry-run", action="store_true", help="Inventory local scopes and compare sessions without publishing")
     sub.add_parser("status")
     sub.add_parser("version")
+    project_identity.register(sub)
     diagnostics.register(sub)
     session_sync.register(sub)
     learning.register(sub)
@@ -789,6 +793,8 @@ def main():
         init(args)
     elif args.cmd=="version":
         print(VERSION)
+    elif args.cmd=="projects":
+        return project_identity.command(sys.modules[__name__], args)
     elif args.cmd=="doctor":
         return diagnostics.command(sys.modules[__name__], args)
     elif args.cmd=="learning":
@@ -811,7 +817,7 @@ def main():
     elif args.cmd in ("allow","exclude"):
         with locked(3):
             cfg=read_json(CONFIG)
-            ident=remote_id(args.remote)
+            ident=project_grant(args.remote)
             if args.cmd=="exclude":
                 cfg["excluded"]=sorted(set(cfg.get("excluded",[])+[ident]))
             else:

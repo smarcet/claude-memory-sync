@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 
+import project_identity
 import session_sync as sessions
 
 DEBOUNCE = 120
@@ -65,6 +66,9 @@ def same_job(m, path, job):
 def eligible(cfg, job):
     s = cfg.get("sessions", {})
     ident = job["project"]
+    if project_identity.LOCAL.fullmatch(ident):
+        if not any(entry["project"] == ident for entry in cfg.get("project_bindings", {}).values()):
+            return False
     return (s.get("enabled") and s.get("device") == job["device"]
             and cfg.get("destination_id") == job["destination"]
             and ident not in cfg.get("excluded", [])
