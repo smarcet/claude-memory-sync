@@ -1,10 +1,10 @@
 # Claude Memory Sync · Operations runbook
 
-[Español](RUNBOOK.es.md) · [README](README.md) · [Documented release](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.5)
+[Español](RUNBOOK.es.md) · [README](README.md) · [Documented release](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.6)
 
-**Ubuntu and macOS · 1.3.5** · [Command reference](#command-reference)
+**Ubuntu and macOS · 1.3.6** · [Command reference](#command-reference)
 
-[Upgrade](#upgrade) · [Diagnose a sync](#diagnose-sync-issues) · [Enable all rules](#upgrade-and-enable-all-rules) · [Bulk approval](#approve-decisions-across-projects) · [Sync everything](#sync-everything) · [Global rules](#global-rules) · [Review decisions](#review-decisions) · [Switch computers](#switch-computers) · [Install](#install) · [Enable sessions](#enable-sessions) · [Verify](#verify) · [Troubleshoot](#troubleshoot)
+[Upgrade](#upgrade) · [Projects without `origin`](#projects-without-origin) · [Diagnose a sync](#diagnose-sync-issues) · [Enable all rules](#upgrade-and-enable-all-rules) · [Bulk approval](#approve-decisions-across-projects) · [Sync everything](#sync-everything) · [Global rules](#global-rules) · [Review decisions](#review-decisions) · [Switch computers](#switch-computers) · [Install](#install) · [Enable sessions](#enable-sessions) · [Verify](#verify) · [Troubleshoot](#troubleshoot)
 
 ## Upgrade
 
@@ -20,21 +20,66 @@ claude plugin list &&
 memory-sync doctor
 ```
 
-Look for `1.3.5` in both version checks. [Review the offline diagnostic](#diagnose-sync-issues) before restarting Claude. The upgrade keeps permissions, keys and settings. You can skip initial setup and project authorization.
+Look for `1.3.6` in both version checks. [Review the offline diagnostic](#diagnose-sync-issues) before restarting Claude. The upgrade keeps permissions, keys and settings. You can skip initial setup and project authorization.
 
-To install 1.3.5 specifically, extract the [release ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.5/claude-memory-sync-1.3.5.zip) into a fresh directory and run the commands starting with `bash install.sh --upgrade` from the extracted plugin directory.
+To install 1.3.6 specifically, extract the [release ZIP](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.6/claude-memory-sync-1.3.6.zip) into a fresh directory and run the commands starting with `bash install.sh --upgrade` from the extracted plugin directory.
 
-**Before the first sync**, check the preview on **each** computer. Existing permissions such as `--authorize-all` can cover repositories inside another checkout that previous versions missed.
+**Before restarting Claude**, preview the scope on **each** computer. Existing `--authorize-all` permissions can cover nested repositories and projects whose only remote has a different name from `origin`. Existing all-project session and learning permissions can cover them too.
 
 ```bash
 memory-sync sync-all --dry-run
 ```
 
-Check `projects[].checkout` and `errors`. To keep a project local, run `memory-sync exclude "$(git remote get-url origin)"` from that checkout on each computer. This [cancels its queued uploads](README.md#change-project-access). If the scope is correct, continue below.
+Check `projects[].checkout`, `skipped_details` and `errors`. To keep a project out, run `memory-sync exclude "$(git remote get-url origin)"` inside the checkout on each computer. Substitute the active remote name or use `memory-sync exclude local/tools` for a local ID. This [cancels its queued uploads](README.md#change-project-access).
+
+## Projects without origin
+
+**Once per computer.** Start with an existing Git checkout under a configured root. If this is your first install, follow [Install](#install) first. The private memory clone still needs `origin`. No changes to the work project's Git remotes, Quality Layer or hooks are required.
+
+Inside the work project, check the remote names and the ID the plugin will use. If `projects status` returns code `3`, check `reason` before continuing.
+
+```bash
+git remote
+memory-sync projects status
+```
+
+| Remote names | Action |
+| --- | --- |
+| `origin`, alone or with others | Keep the current setup. The plugin uses `origin` by default. |
+| One name other than `origin` | Check `project` and `authorized`. A valid network URL works automatically with existing grants. If needed, use `memory-sync allow "$(git remote get-url upstream)"`, substituting your remote name. |
+| Several names without `origin` | Choose one explicitly. For example, run `memory-sync projects add "$HOME/git/app" --remote upstream`. |
+| None | Register the checkout below. Without a registration, even `--authorize-all` skips it. |
+
+**Two local projects.** Replace these paths with the Git root directories of the projects you want to share. This command authorizes project memory in both checkouts together. If either path fails, neither registration is saved. Existing exclusions apply. Registration uploads nothing and leaves session and learning settings unchanged. If either feature already covers all authorized projects, the next hook or sync can process the new project.
+
+```bash
+memory-sync projects add "$HOME/git/tools" "$HOME/git/personal/scanner" &&
+memory-sync projects list &&
+memory-sync sync-all --dry-run
+```
+
+Look for `local/tools` and `local/scanner` under `projects[].project`. For local IDs, `projects[].remote` is `null`. Check `skipped_details` and `errors`. Run `memory-sync sync-all` if the preview covers the expected projects. The usual [Quality Layer checks](#verify) still apply.
+
+**Another computer, different folder.** Have the same work project available there. For a local checkout named `work-scanner` on the Mac, reuse the scanner's label as follows.
+
+```bash
+memory-sync projects add "$HOME/git/work-scanner" --local scanner &&
+memory-sync projects status "$HOME/git/work-scanner"
+```
+
+Expect `project` to be `local/scanner` on both computers, with `remote` set to `null` and `authorized` set to `true`. Sync on the sender, then on the receiver. The plugin shares notes under `projects/local/scanner/memory/` and authorized encrypted sessions under `sessions/local/scanner/`. It leaves source code in each checkout.
+
+Use different labels for unrelated projects. A label defaults to the directory name. Pick a label with `--local` for one checkout if needed. Use 1–64 lowercase ASCII letters, digits, underscores or hyphens, starting with a letter or digit. One main checkout per label is allowed on each computer. Its linked worktrees share the registration.
+
+**Pause or change a registration.** Use `memory-sync exclude local/tools` on each computer to stop syncing that ID and `memory-sync allow local/tools` to restore permission.
+
+**If a registered project stops syncing**, compare `memory-sync projects list` with `memory-sync projects status PATH`. Check whether someone replaced `.git`, added a remote to a local project, added `origin` alongside a pinned remote or changed the remote's identity.
+
+Before using `memory-sync projects remove PATH` to forget the mapping, finish pending work. Removing a local ID cancels its queued jobs and can block a push with its [unpublished commits](README.md#security-and-troubleshooting). Automatic discovery can resume. Published data stays under its old ID. There is no automatic migration.
 
 ## Daily use
 
-With 1.3.5 installed, run one command from any directory on Ubuntu or macOS.
+With 1.3.6 installed, run one command from any directory on Ubuntu or macOS.
 
 ```bash
 memory-sync sync-all
@@ -143,17 +188,20 @@ memory-sync doctor --json --history 5
 
 `--history N` accepts 1 to 50 and defaults to one. The local `history/` directory keeps the last 50 top-level `sync-all` runs per Claude profile, including previews. Records include UTC timestamps, counts, flags, hashed checkout references and error categories. Keep the JSON private because the current inventory includes project names and paths.
 
+For failed operations, `memory-sync doctor --history 5` shows the checkout path when a current checkout matches the stored reference. This also works with 1.3.5 records. If the checkout moved or disappeared, the report keeps the reference. Local receipts still store only the reference. Keep the printed paths private. Run `memory-sync sessions status` in each affected checkout to check its current state.
+
 When a tracking branch exists, `clone.ahead` and `clone.behind` in the JSON compare the private clone to its last fetched reference. GitHub may have changed since then.
 
 **A repository is missing.** Look at `memory-sync status` for the configured roots and permissions. Discovery continues inside Git checkouts, so `~/git/team/api` can appear even if `~/git/team` has its own `.git`. It skips symlinks, hidden directories, `vendor`, `node_modules` and the private clone. Check `missing_roots` and `skipped` in `doctor --json`, or `skipped_details` and `errors` in the preview. In the project directory, verify its Git identity and the current checkout.
 
 ```bash
-git remote get-url origin
+git remote
+memory-sync projects status
 git worktree list
 memory-sync sessions status
 ```
 
-**The same project appears twice.** Check `checkout` in both rows. If `app` and `app-fix` share three transcript files, the batch reports two checkouts, one project, `sessions_local: 3` and `sessions_shared: 3`. Those are three conversations. The batch counts each file under `sessions.local` in one checkout and the additional reference under `sessions.shared` in the other. A fourth file visible only in `app-fix` still counts. Avoid adding the two individual `sessions status` totals. Projects with similar names but different origins stay separate.
+**The same project appears twice.** Check `checkout` in both rows. If `app` and `app-fix` share three transcript files, the batch reports two checkouts, one project, `sessions_local: 3` and `sessions_shared: 3`. Those are three conversations. The batch counts each file under `sessions.local` in one checkout and the additional reference under `sessions.shared` in the other. A fourth file visible only in `app-fix` still counts. Avoid adding the two individual `sessions status` totals. Projects with similar names but different project IDs stay separate.
 
 ## Upgrade and enable all rules
 
@@ -170,7 +218,7 @@ memory-sync version &&
 memory-sync rules allow-all
 ```
 
-Look for `1.3.5`, `"allow_all": true` and `"conflicts": []`. Check `protected` for Quality Layer rules left alone and `skipped` for other omissions. [Verify what reached GitHub](#check-what-reached-github). If the Mac had rules of its own, run `memory-sync rules sync` on Ubuntu to receive them immediately. Restart Claude.
+Look for `1.3.6`, `"allow_all": true` and `"conflicts": []`. Check `protected` for Quality Layer rules left alone and `skipped` for other omissions. [Verify what reached GitHub](#check-what-reached-github). If the Mac had rules of its own, run `memory-sync rules sync` on Ubuntu to receive them immediately. Restart Claude.
 
 **Already on 1.3.3 or later?** Just run `memory-sync rules allow-all` once per computer and Claude profile. New rules are picked up on the next sync without individual approvals.
 
@@ -260,7 +308,7 @@ git -C "$R" rev-parse --verify "origin/main:global/rules/$name"
 | Automatically save clear project and global decisions across authorized projects | `memory-sync learning enable --authorize-all --auto-global` |
 
 ```bash
-git remote get-url origin
+memory-sync projects status
 memory-sync learning status
 memory-sync rules status
 ```
@@ -311,10 +359,10 @@ To stop future capture, run `memory-sync learning disable` on each computer. Nor
 
 To update all projects, use [Sync everything](#sync-everything). The steps below hand off a single project without processing all your history.
 
-**Source computer.** [Enable sessions on both computers](#enable-sessions) before transferring a conversation. Wait for Claude to finish responding. In the work project, check the remote and process any queued uploads.
+**Source computer.** [Enable sessions on both computers](#enable-sessions) before transferring a conversation. Wait for Claude to finish responding. In the work project, check the project ID and process any queued uploads.
 
 ```bash
-git remote get-url origin
+memory-sync projects status
 memory-sync sync
 memory-sync sessions flush
 memory-sync sessions status
@@ -322,10 +370,10 @@ memory-sync sessions status
 
 Confirm the project, `authorized: true`, `failed: 0` in the queue result and no errors. For a fully synced project, look for `pending: 0`, `unknown: 0` and `queued: 0`. If you intentionally keep older conversations local, check that the UUID you need is absent from `pending_sessions`, `unknown_sessions` and `queue`. A `null` count means the plugin could not verify it.
 
-**Receiving computer.** Open the same work repository. The remote URL may use SSH or HTTPS. Check that the owner and project match.
+**Receiving computer.** Open the same work project. Verify the same `project` ID on both computers. Remote names and SSH or HTTPS URLs may differ. Local projects need [matching labels](#projects-without-origin).
 
 ```bash
-git remote get-url origin
+memory-sync projects status
 memory-sync sessions status
 memory-sync sessions resume --latest
 ```
@@ -350,8 +398,10 @@ For transcripts up to 16 MiB, the plugin attempts an upload at the end of the tu
 Follow these steps on each new computer.
 
 1. Create one **private** GitHub repository initialized with a README. Verify its visibility and your write access. Use the same private destination on both computers.
-2. Install Git, Bash, Python 3.9 or later and Claude Code with plugin support. Clone the work project under the authorized root on each machine. Before installation, record your current plugins and hooks with `claude plugin list` and `/hooks`. Check SSH access with `ssh -T git@github.com`. A greeting with your username confirms authentication even when GitHub returns exit code 1.
+2. Install Git, Bash, Python 3.9 or later and Claude Code with plugin support. Place the work repository under the authorized root on each machine. Before installation, record your current plugins and hooks with `claude plugin list` and `/hooks`. Check SSH access with `ssh -T git@github.com`. A greeting with your username confirms authentication even when GitHub returns exit code 1.
 3. Replace the two sample paths. The first is your private data remote and the second is an existing work project directory. This block checks for an initialized private repository and authorizes one project.
+
+This example assumes the work project has `origin`. For a different remote, use its name in the `PROJECT=` line. With no remotes, replace that whole line with `PROJECT=local/tools &&`, choosing the label for your project. After installation, [register the path](#projects-without-origin).
 
 ```bash
 STORE=git@github.com:YOUR_USER/private-memory.git
@@ -364,7 +414,7 @@ cd "$HOME/git/claude-memory-sync" &&
 bash install.sh --remote "$STORE" --root "$HOME/git" --allow "$PROJECT" --confirm-private
 ```
 
-If you already have the plugin source at that path, omit the `git clone` line. To include all current and future repositories under this root, replace `--allow "$PROJECT"` with `--authorize-all`. This grant covers project notes only. If you see `gh unavailable`, the installer relies on your confirmation that the destination is private.
+If you already have the plugin source at that path, omit the `git clone` line. To include all eligible current and future repositories under this root, replace `--allow "$PROJECT"` with `--authorize-all`. This grant covers project notes only. If you see `gh unavailable`, the installer relies on your confirmation that the destination is private.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -373,7 +423,7 @@ memory-sync status
 claude plugin list
 ```
 
-Review the destination, branch and roots. Restart Claude. Installation alone uploads no files. For the first sync, run `memory-sync sync` inside the work project. To add a project, run `memory-sync allow "$(git remote get-url origin)"` inside its checkout under a configured root. To exclude it, run `memory-sync exclude "$(git remote get-url origin)"` there on each computer.
+Check the destination, branch and roots. Installation alone uploads no files. [Resolve the work project's identity](#projects-without-origin) before restarting Claude. Check `memory-sync projects status` inside its checkout and run `memory-sync sync` for the first exchange. To add another project with `origin`, run `memory-sync allow "$(git remote get-url origin)"` inside that checkout.
 
 **To authorize all project notes after installation**, check `memory-sync status` and confirm the private remote before running `memory-sync init --remote "$STORE" --root "$HOME/git" --authorize-all --confirm-private` with the `STORE` value from the setup block. This covers other configured roots too. Running `init` with a narrower scope later does not revoke this grant. Use project exclusions.
 
@@ -418,7 +468,7 @@ KEY="$HOME/.config/claude-memory-sync/session.agekey"
 test -f "$KEY" && test ! -L "$KEY" && chmod 600 "$KEY" && age-keygen -y "$KEY"
 ```
 
-For initial enrollment only, run these commands inside the work repository on each computer.
+For initial enrollment only, run these commands inside the work repository on each computer. For another remote, replace `origin` with the selected name. For a registered local ID, replace the entire first line with `PROJECT=local/tools &&` using the ID from `memory-sync projects status`.
 
 ```bash
 PROJECT="$(git remote get-url origin)" &&
@@ -436,6 +486,8 @@ Use disposable test data. Start with A as the sender and B as the receiver. Then
 | Test | Action | Expected result |
 | --- | --- | --- |
 | Automatic rules | With `allow-all` active on A and B, create `team/test-rule.md` with a harmless comment in A’s rules folder. Finish a turn and open a new session on B after the upload. | The rule arrives on B. Restart Claude to load it. Compare its contents with GitHub. |
+| Local repository | Register two differently named folders for the same test project on A and B with `--local demo`. Check `memory-sync projects status` on each. | Both report `local/demo`. A linked worktree uses the same ID. `git remote` stays empty. |
+| Alternative remote | Use a test project with only `upstream` on A and `origin` on B pointing to the same project. | The project IDs match. Multiple remotes without `origin` require explicit selection. |
 | Notes | In a test project, ask Claude to save a unique marker in native memory. Check its location with `/memory`. | The file reaches the same project on B. Other projects remain unchanged. |
 | Conversation | Give Claude a second marker on A without saving it to memory. Wait for automatic upload. On B run `memory-sync sessions resume --latest` and ask for the marker without reading files. | Claude recalls the marker in a new session. Send another turn back to A. |
 | Bulk approval | In an isolated test profile, queue an explicit decision and a preference. Run the [preview and approval](#approve-decisions-across-projects). | The preview writes no files. Only the explicit authorized decision is published. The preference remains pending. |
@@ -467,7 +519,9 @@ To test hooks, avoid `sync`, `sync-all` and `flush` during the test. To verify a
 | `sync` reports zero changes but data is missing | Check `project`, `local` and the path in `/memory`. For rules use `rules sync`. For conversations check `sessions status`. See [custom directories](README.md#custom-memory-directories). |
 | `scp` returns `Connection refused` | Check the host, network and SSH server on the source computer. A Tailscale address alone does not guarantee a listening SSH service. |
 | `Age identity must be a regular private file` | Check ownership, path, mode `600` and that the file is not a symlink. Compare recipients. A new key cannot recover earlier history. |
-| Project not authorized or `rev-parse` fails | Run `git rev-parse --show-toplevel` and `git remote get-url origin` inside the work project. Check roots, exclusions and session grants separately. |
+| Missing `origin` or a skipped project | Run `git remote` and `memory-sync projects status`. Check `reason`. [Register a local path or select one remote](#projects-without-origin) as needed. |
+| Project not authorized or `rev-parse` fails | Run `git rev-parse --show-toplevel` and `memory-sync projects status` inside the work project. Check roots, exclusions and session grants separately. |
+| `Transcript changed during comparison` | Claude or another process changed the transcript during the check. Let the turn finish, close that session and run `memory-sync sessions sync-all` in the affected checkout. Verify `pending`, `unknown` and `queued` are all zero with `memory-sync sessions status`. Keep the transcript and queue intact. |
 | `blocked: true` or `unknown` above zero | Inspect `queue`, `unknown_sessions` and the log. Fix the cause and run `memory-sync sessions flush` at the source. If histories diverge, keep both copies and resume a fork. |
 | Different project commit | Check `git status --short` and `git rev-parse HEAD`. The default warning allows you to continue. The plugin leaves your branch unchanged. |
 | Hook failure | Identify the plugin and script in `/hooks`. For Node errors, check `node -v` and `type -a node` in the terminal that starts Claude. Keep other plugins' controls enabled. |
@@ -503,6 +557,11 @@ On each computer, finish any queued uploads you want to keep. If learning is ena
 
 | Task | Where to run it | Command |
 | --- | --- | --- |
+| Check project ID and permission | Work checkout | `memory-sync projects status` |
+| List saved registrations | Any directory | `memory-sync projects list` |
+| Register a repository with no remotes | Any directory | `memory-sync projects add PATH --local LABEL` |
+| Select a remote when `origin` is absent | Any directory | `memory-sync projects add PATH --remote NAME` |
+| Forget a registration | Any directory | `memory-sync projects remove PATH` |
 | Check local setup offline | Any directory | `memory-sync doctor` |
 | Inspect recent batch runs | Any directory | `memory-sync doctor --json --history 5` |
 | Preview the scope | Any directory | `memory-sync sync-all --dry-run` |
@@ -525,6 +584,6 @@ On each computer, finish any queued uploads you want to keep. If learning is ena
 | Process the queue now | Source project | `memory-sync sessions flush` |
 | Resume the last uploaded conversation | Same project on the receiving computer | `memory-sync sessions resume --latest` |
 
-**Know which repository to use.** The public repository contains the plugin source. Each work project has its own Git `origin`, which identifies it across computers. The plugin stores data in a separate **private** repository with a dedicated clone. Run project commands from the work project's directory. Use the plugin checkout for installation and upgrades.
+**Know which repository to use.** The public repository contains the plugin source. The plugin identifies a work project by its Git remote or registered local ID. The plugin stores data in a separate **private** repository with a dedicated clone. Run project commands from the work project's directory. Use the plugin checkout for installation and upgrades.
 
 The private repository stores rules (`global/rules/`) and notes (`projects/`) as plaintext Markdown. Only conversations (`sessions/`) are encrypted. Anyone with repository access can see project names, identifiers and Git history. Keep the repository private and the private key outside it.
