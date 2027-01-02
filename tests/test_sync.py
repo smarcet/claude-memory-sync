@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -90,6 +91,15 @@ class GitWrapperTests(unittest.TestCase):
             m.git(tmp,"-c","user.name=Someone","-c","commit.gpgsign=false","rev-parse","--verify","HEAD")
         self.assertEqual(str(failure.exception),"Git failed: rev-parse (exit 128)")
 
+    def test_timed_out_command_leaves_nothing_running(self):
+        # Git starts helpers of its own. This one would report that it outlived the timeout.
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(m.SyncError) as failure:
+                m.git(tmp,"-c","alias.linger=!sleep 1 && touch survived","linger",timeout=.3)
+            self.assertEqual(str(failure.exception),"Git timed out: linger")
+            time.sleep(1.5)
+            self.assertFalse((Path(tmp)/"survived").exists())
+
 class GitIntegration(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -148,14 +158,30 @@ class GitIntegration(unittest.TestCase):
         cfg["excluded"]=["github.com/org/api"]
         with self.assertRaises(m.SyncError): m.project(source,cfg)
 
-    def strand_a_commit(self):
+    def strand_a_commit(self,mine="mac.md",theirs="ubuntu.md"):
         # The second client commits a note while its push fails, then the first one publishes another.
         a,b=self.clients[0][2],self.clients[1][2]
-        (b/"mac.md").write_text("written on the mac")
+        (b/mine).write_text("written on the mac")
         with patch.object(m,"push",side_effect=m.SyncError("offline")),self.assertRaises(m.SyncError):
             self.sync(1)
-        (a/"ubuntu.md").write_text("written on ubuntu")
+        (a/theirs).write_text("written on ubuntu")
         self.sync(0)
+
+    def clone_state(self,k):
+        clone=self.clients[k][3]/"repo"
+        read=lambda *args: subprocess.run(["git","-C",str(clone),*args],capture_output=True,text=True).stdout.strip()
+        return dict(branch=read("symbolic-ref","--short","HEAD"),dirty=read("status","--porcelain"),
+                    rebasing=(clone/".git/rebase-merge").exists() or (clone/".git/rebase-apply").exists(),
+                    pull_started=(self.clients[k][3]/"pull.started").exists())
+
+    def leave_a_rebase(self,k):
+        # A real rebase that stopped after replaying the stranded commit, as a killed pull leaves it.
+        clone=self.clients[k][3]/"repo"
+        env={**os.environ,"GIT_CONFIG_GLOBAL":os.devnull,"GIT_CONFIG_NOSYSTEM":"1"}
+        subprocess.run(["git","-C",str(clone),"fetch","-q","origin"],check=True,env=env,capture_output=True)
+        subprocess.run(["git","-C",str(clone),"-c","user.name=Test","-c","user.email=test@example.com",
+                        "rebase","--exec","false","origin/main"],env=env,capture_output=True)
+        self.assertTrue(self.clone_state(k)["rebasing"])
 
     def signing_program(self,then):
         program=self.p/"sign"
@@ -181,6 +207,7 @@ class GitIntegration(unittest.TestCase):
         self.assertEqual(set(read(clone,"log","--format=%cn <%ce> %G?","origin/main~1..HEAD").splitlines()),
                          {"Claude Memory Sync <memory-sync@localhost> N"})
         self.assertFalse((self.p/"sign.called").exists())
+        self.assertFalse(self.clone_state(1)["pull_started"])
 
     def test_stranded_commit_is_replayed_without_a_git_identity(self):
         self.replay_stranded_commit_with("[user]\n\tuseConfigOnly = true\n")
@@ -192,6 +219,66 @@ class GitIntegration(unittest.TestCase):
     def test_stranded_commit_is_replayed_when_commit_signing_never_answers(self):
         self.replay_stranded_commit_with("[user]\n\tname = Someone\n\temail = someone@example.invalid\n"
                                          "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = "+self.signing_program("sleep 20")+"\n")
+
+    def sync_checking_the_branch(self,k):
+        # Like sync(), but the clone's branch is verified for real, as an installed plugin does.
+        source,cfgdir,mem,data=self.clients[k]
+        identify=m.remote_id
+        def local_remote_is_the_destination(url):
+            return "github.com/me/private" if url.strip()==str(self.remote) else identify(url)
+        with patch.object(m,"DATA",data),patch.object(m,"CONFIG",data/"config.json"),\
+                patch.object(m,"remote_id",side_effect=local_remote_is_the_destination),patch.dict(os.environ,{"CLAUDE_CONFIG_DIR":str(cfgdir)}):
+            return m.sync(source)
+
+    def test_timed_out_pull_does_not_leave_the_clone_in_a_rebase(self):
+        self.strand_a_commit()
+        stranded=self.git_head(self.clients[1][3]/"repo")
+        run=m.git
+        def cut_off_while_replaying(where,*args,**options):
+            if "pull" in args:
+                self.leave_a_rebase(1)
+                raise m.SyncError("Git timed out: pull")
+            return run(where,*args,**options)
+        with patch.object(m,"git",side_effect=cut_off_while_replaying),self.assertRaises(m.SyncError) as failure:
+            self.sync_checking_the_branch(1)
+        self.assertEqual(str(failure.exception),"Git timed out: pull")
+        self.assertEqual(self.clone_state(1),dict(branch="main",dirty="",rebasing=False,pull_started=False))
+        self.assertEqual(self.git_head(self.clients[1][3]/"repo"),stranded)
+        self.sync_checking_the_branch(1)
+        self.assertEqual(self.git_head(self.clients[1][3]/"repo"),self.git_head(self.remote))
+
+    def test_rebase_left_by_an_interrupted_pull_is_undone(self):
+        self.strand_a_commit()
+        self.leave_a_rebase(1)
+        # The pull that started it never came back to clear its mark: the process was killed.
+        (self.clients[1][3]/"pull.started").touch()
+        self.sync_checking_the_branch(1)
+        self.assertEqual(self.clone_state(1),dict(branch="main",dirty="",rebasing=False,pull_started=False))
+        self.assertEqual(self.git_head(self.clients[1][3]/"repo"),self.git_head(self.remote))
+        self.assertEqual((self.clients[1][2]/"ubuntu.md").read_text(),"written on ubuntu")
+
+    def test_rebase_someone_is_resolving_by_hand_is_left_alone(self):
+        self.strand_a_commit()
+        self.leave_a_rebase(1)
+        with self.assertRaises(m.SyncError) as failure:
+            self.sync_checking_the_branch(1)
+        self.assertEqual(str(failure.exception),"Memory clone has a rebase in progress; finish or abort it there")
+        self.assertTrue(self.clone_state(1)["rebasing"])
+
+    def test_mark_of_an_old_pull_does_not_claim_a_later_rebase_by_hand(self):
+        self.strand_a_commit()
+        data=self.clients[1][3]
+        # A pull was killed before it replayed anything, and the next sync stops before pulling.
+        (data/"pull.started").touch()
+        (data/"repo/leftover.txt").write_text("not committed")
+        with self.assertRaises(m.SyncError):
+            self.sync_checking_the_branch(1)
+        (data/"repo/leftover.txt").unlink()
+        self.leave_a_rebase(1)
+        with self.assertRaises(m.SyncError) as failure:
+            self.sync_checking_the_branch(1)
+        self.assertEqual(str(failure.exception),"Memory clone has a rebase in progress; finish or abort it there")
+        self.assertTrue(self.clone_state(1)["rebasing"])
 
     def rules(self,k,*names,action="allow"):
         source,cfgdir,mem,data=self.clients[k]

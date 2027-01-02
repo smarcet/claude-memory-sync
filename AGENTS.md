@@ -30,7 +30,7 @@ node scripts/sync-agent-assets.mjs --check                    # agent guidance d
 - **Standard library only, Python 3.9 syntax.** The plugin must run on a stock interpreter with nothing to install.
 - **Hooks never block Claude.** `hook()` catches every exception and writes one line to `sync.log`. Only `SessionStart` may print, and only `additionalContext`.
 - **Logs stay free of secrets.** No remote URLs, credentials, subprocess output, key paths or transcript text in `sync.log` or in queue job files.
-- **Run Git through `memory_sync.git()`.** It strips inherited `GIT_*` variables, disables repository hooks and terminal prompts, and bounds every call with a timeout. The plugin never force-pushes and never runs a Git write in a source repository.
+- **Run Git through `memory_sync.git()`.** It strips inherited `GIT_*` variables, disables repository hooks and terminal prompts, bounds every call with a timeout, and stops a timed-out command together with everything it started. The plugin never force-pushes and never runs a Git write in a source repository.
 - **Create and replay commits with `OWN_COMMITS`.** A commit in the private clone, or a pull that rebases local commits, must not depend on the user's Git identity or signing setup.
 - **Touch the filesystem through `safe_path()` and `atomic()`.** Symlinks are refused and writes are atomic.
 - **Never resolve a conflict by guessing.** `reconcile()` keeps both copies under `conflicts/` and backs up anything it replaces or deletes. Deletions of global rules never propagate.
