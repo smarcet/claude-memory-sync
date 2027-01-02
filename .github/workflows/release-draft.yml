@@ -1,0 +1,81 @@
+name: Draft release
+
+# Pushing a tag vX.Y.Z that sits on main drafts its release: the tests run, the
+# ZIP is built from the tagged commit, and the notes hold the patch record of
+# .github/RELEASE_NOTES_TEMPLATE.md followed by what was merged since the previous
+# release, grouped by .github/release.yml. A maintainer fills in the patch record
+# and publishes the draft.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tagged commit must be on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag $GITHUB_REF_NAME points to a commit that is not on main"
+            exit 1
+          fi
+
+      - name: Tag must match the version in the plugin
+        run: |
+          manifest="$(python3 -c 'import json; print(json.load(open("plugins/memory-sync/.claude-plugin/plugin.json"))["version"])')"
+          command="$(python3 -B plugins/memory-sync/scripts/memory_sync.py version)"
+          if [ "v$manifest" != "$GITHUB_REF_NAME" ] || [ "v$command" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the plugin manifest ($manifest) and the version command ($command)"
+            exit 1
+          fi
+
+      - name: Run the tests
+        run: python3 -B -m unittest discover -s tests
+
+      - name: Check agent guidance
+        run: node scripts/sync-agent-assets.mjs --check
+
+  draft:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Tag must still point to the verified commit
+        run: |
+          # An annotated tag is listed twice: the tag object, then "<ref>^{}" with its commit.
+          ref="refs/tags/$GITHUB_REF_NAME"
+          verified="$(git rev-parse "$GITHUB_SHA^{commit}")"
+          tagged="$(git ls-remote origin "$ref" "$ref^{}" | awk -v ref="$ref" '$2 == ref || $2 == ref "^{}" { commit = $1 } END { print commit }')"
+          if [ "$tagged" != "$verified" ]; then
+            echo "::error::tag $GITHUB_REF_NAME points to ${tagged:-no commit} on the remote, not to the verified commit $verified"
+            exit 1
+          fi
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          archive="$RUNNER_TEMP/claude-memory-sync-$version.zip"
+          git archive --format=zip --prefix="claude-memory-sync-$version/" -o "$archive" "$GITHUB_SHA"
+          sed "s/vX\.Y\.Z/${GITHUB_REF_NAME}/g" .github/RELEASE_NOTES_TEMPLATE.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" \
+            --verify-tag --draft --generate-notes \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --title "Claude Memory Sync $GITHUB_REF_NAME" \
+            "$archive"
