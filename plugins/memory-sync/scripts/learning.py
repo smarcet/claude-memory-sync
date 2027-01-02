@@ -213,7 +213,7 @@ def collect(m, root, opts, state, args, event=None):
     history = args.action == "backfill"
     if event:
         sid = session_sync.sid(event["session_id"])
-        files = [(sid, None, session_sync.native_path(m, root, sid, event))]
+        files = [(sid, None, session_sync.hook_transcript_path(m, root, sid, event))]
     elif history and args.session:
         sid = session_sync.sid(args.session)
         files = [(sid, None, session_sync.native_path(m, root, sid))]

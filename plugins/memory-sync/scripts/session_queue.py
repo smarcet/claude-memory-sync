@@ -88,7 +88,7 @@ def enqueue(m, event):
     root, project = m.project(event["cwd"], cfg)
     s = sessions.authorize(cfg, project)
     session = sessions.sid(event.get("session_id"))
-    path = sessions.native_path(m, root, session, event)
+    path = sessions.hook_transcript_path(m, root, session, event)
     if not path.is_file():
         return None
     stat = path.stat()
