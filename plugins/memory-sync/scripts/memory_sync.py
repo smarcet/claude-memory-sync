@@ -72,11 +72,18 @@ def git(where, *args, check=True, timeout=10, binary=False):
     try:
         p = subprocess.run(cmd, capture_output=True, text=not binary, env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise SyncError("Git timed out: " + args[0]) from None
+        raise SyncError("Git timed out: " + git_command(args)) from None
     if check and p.returncode:
         # Do not write remote URLs, credentials or tool outputs to logs.
-        raise SyncError("Git failed: " + args[0] + " (exit " + str(p.returncode) + ")")
+        raise SyncError("Git failed: " + git_command(args) + " (exit " + str(p.returncode) + ")")
     return p
+
+def git_command(args):
+    # Leading "-c key=value" pairs configure the command. They are not its name.
+    rest = list(args)
+    while rest[:1] == ["-c"]:
+        rest = rest[2:]
+    return rest[0]
 
 def remote_id(url):
     url = url.strip()
@@ -368,6 +375,10 @@ def verify_destination(repo, cfg):
     if branch != cfg["branch"]:
         raise SyncError("Memory clone branch changed")
 
+# Commits the plugin creates, or replays on top of the remote, must not depend
+# on the user's Git identity or on a signing program that can fail or wait.
+OWN_COMMITS = ("-c", "user.name=Claude Memory Sync", "-c", "user.email=memory-sync@localhost", "-c", "commit.gpgsign=false")
+
 def prepare(repo, cfg, timeout=12):
     if not repo.is_dir() or not (repo/".git").is_dir():
         raise SyncError("Memory clone not initialized; run installer")
@@ -375,7 +386,7 @@ def prepare(repo, cfg, timeout=12):
     if git(repo, "status", "--porcelain").stdout.strip():
         raise SyncError("Memory clone has uncommitted changes; inspect it manually")
     # Pull ONLY into the dedicated memory repo, never into source repositories.
-    p = git(repo, "pull", "--rebase", "--no-autostash", "origin", cfg["branch"], check=False, timeout=timeout)
+    p = git(repo, *OWN_COMMITS, "pull", "--rebase", "--no-autostash", "origin", cfg["branch"], check=False, timeout=timeout)
     if p.returncode:
         git(repo, "rebase", "--abort", check=False)
         raise SyncError("Memory Git pull failed or diverged; no force push performed")
@@ -427,7 +438,7 @@ def commit_scope(repo, paths, message):
     if diff not in (0,1):
         raise SyncError("Cannot inspect staged memory files")
     if diff == 1:
-        git(repo,"-c","user.name=Claude Memory Sync","-c","user.email=memory-sync@localhost","commit","--no-gpg-sign","-m",message)
+        git(repo,*OWN_COMMITS,"commit","-m",message)
 
 def config_dir():
     return Path(os.environ.get("CLAUDE_CONFIG_DIR", str(HOME/".claude"))).expanduser().absolute()

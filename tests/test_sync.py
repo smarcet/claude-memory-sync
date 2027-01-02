@@ -84,6 +84,12 @@ class IdentityTests(unittest.TestCase):
         for value in ("https://user:password@github.com/a/b","/tmp/a","https://github.com/a/../b"):
             with self.assertRaises(m.SyncError): m.remote_id(value)
 
+class GitWrapperTests(unittest.TestCase):
+    def test_error_names_the_command_and_not_its_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp,self.assertRaises(m.SyncError) as failure:
+            m.git(tmp,"-c","user.name=Someone","-c","commit.gpgsign=false","rev-parse","--verify","HEAD")
+        self.assertEqual(str(failure.exception),"Git failed: rev-parse (exit 128)")
+
 class GitIntegration(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -141,6 +147,52 @@ class GitIntegration(unittest.TestCase):
         cfg=m.read_json(data/"config.json")
         cfg["excluded"]=["github.com/org/api"]
         with self.assertRaises(m.SyncError): m.project(source,cfg)
+
+    def strand_a_commit(self):
+        # The second client commits a note while its push fails, then the first one publishes another.
+        a,b=self.clients[0][2],self.clients[1][2]
+        (b/"mac.md").write_text("written on the mac")
+        with patch.object(m,"push",side_effect=m.SyncError("offline")),self.assertRaises(m.SyncError):
+            self.sync(1)
+        (a/"ubuntu.md").write_text("written on ubuntu")
+        self.sync(0)
+
+    def signing_program(self,then):
+        program=self.p/"sign"
+        program.write_text('#!/bin/sh\ntouch "$0.called"\n'+then+"\n")
+        program.chmod(0o700)
+        return str(program)
+
+    def replay_stranded_commit_with(self,user_git_config):
+        # Pulling has to replay the stranded commit on top of what the first client published.
+        self.strand_a_commit()
+        config=self.p/"gitconfig"
+        config.write_text(user_git_config)
+        with patch.dict(os.environ,{"GIT_CONFIG_GLOBAL":str(config),"GIT_CONFIG_NOSYSTEM":"1"}):
+            self.sync(1)
+        clone=self.clients[1][3]/"repo"
+        read=lambda where,*args: subprocess.check_output(["git","-C",str(where),*args],text=True)
+        notes="projects/github.com/org/api/memory/"
+        self.assertLessEqual({notes+"mac.md",notes+"ubuntu.md"},set(read(self.remote,"ls-tree","-r","--name-only","main").split()))
+        self.assertEqual((self.clients[1][2]/"ubuntu.md").read_text(),"written on ubuntu")
+        self.assertEqual(read(clone,"symbolic-ref","--short","HEAD").strip(),"main")
+        self.assertEqual(read(clone,"status","--porcelain"),"")
+        self.assertEqual(read(clone,"rev-parse","HEAD"),read(self.remote,"rev-parse","main"))
+        self.assertEqual(set(read(clone,"log","--format=%cn <%ce> %G?","origin/main~1..HEAD").splitlines()),
+                         {"Claude Memory Sync <memory-sync@localhost> N"})
+        self.assertFalse((self.p/"sign.called").exists())
+
+    def test_stranded_commit_is_replayed_without_a_git_identity(self):
+        self.replay_stranded_commit_with("[user]\n\tuseConfigOnly = true\n")
+
+    def test_stranded_commit_is_replayed_when_commit_signing_fails(self):
+        self.replay_stranded_commit_with("[user]\n\tname = Someone\n\temail = someone@example.invalid\n"
+                                         "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = "+self.signing_program("exit 1")+"\n")
+
+    def test_stranded_commit_is_replayed_when_commit_signing_never_answers(self):
+        self.replay_stranded_commit_with("[user]\n\tname = Someone\n\temail = someone@example.invalid\n"
+                                         "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = "+self.signing_program("sleep 20")+"\n")
+
     def rules(self,k,*names,action="allow"):
         source,cfgdir,mem,data=self.clients[k]
         with patch.object(m,"DATA",data),patch.object(m,"CONFIG",data/"config.json"),patch.dict(os.environ,{"CLAUDE_CONFIG_DIR":str(cfgdir)}),patch("sys.stdout",new=io.StringIO()):
