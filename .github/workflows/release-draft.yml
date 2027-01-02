@@ -55,6 +55,17 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v4
 
+      - name: Tag must still point to the verified commit
+        run: |
+          # An annotated tag is listed twice: the tag object, then "<ref>^{}" with its commit.
+          ref="refs/tags/$GITHUB_REF_NAME"
+          verified="$(git rev-parse "$GITHUB_SHA^{commit}")"
+          tagged="$(git ls-remote origin "$ref" "$ref^{}" | awk -v ref="$ref" '$2 == ref || $2 == ref "^{}" { commit = $1 } END { print commit }')"
+          if [ "$tagged" != "$verified" ]; then
+            echo "::error::tag $GITHUB_REF_NAME points to ${tagged:-no commit} on the remote, not to the verified commit $verified"
+            exit 1
+          fi
+
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
