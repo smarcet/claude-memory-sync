@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import zlib
 
@@ -86,23 +87,100 @@ def validate_transcript(data):
     except (ValueError,UnicodeError,RecursionError):
         raise SessionError("Invalid or incomplete transcript JSONL") from None
 
-def read_transcript(m,path,session,limit=MAX_SESSION):
-    p=m.safe_path(path)
-    if p.name != sid(session)+".jsonl" or not p.is_file():
+class BusyTranscript(SessionError):
+    """Only transient local read races are eligible for short retries."""
+
+
+def _retry_read(operation):
+    for delay in (0.1, 0.3):
+        try:
+            return operation()
+        except BusyTranscript:
+            time.sleep(delay)
+    return operation()
+
+
+def _check_file(info, previous=None, limit=None):
+    if limit is None:
+        limit = MAX_SESSION
+    if not stat.S_ISREG(info.st_mode):
+        raise SessionError("Session transcript is not a regular file")
+    if info.st_size > limit:
+        raise SessionError(f"Session transcript is {info.st_size} bytes and exceeds the {limit // 1048576} MiB limit")
+    if previous is not None:
+        if not os.path.samestat(previous, info):
+            raise SessionError("Transcript replaced during sync; inspect the source")
+        if info.st_size < previous.st_size:
+            raise SessionError("Transcript truncated during sync; inspect the source")
+    return info
+
+
+def _open_local(m, path):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    return os.fdopen(os.open(m.safe_path(path), flags), "rb")
+
+
+def _match_prefix(m, path, info, data):
+    # Do not make a growing writer race remote Git, age or a full-file read.
+    # Compare exactly the pinned bytes. If the file moves during the read,
+    # verify those bytes again without allocating a second large transcript.
+    def compare():
+        previous = info
+        with _open_local(m, path) as source:
+            for _ in range(2):
+                before = _check_file(os.fstat(source.fileno()), previous)
+                if before.st_size < len(data):
+                    raise SessionError("Local transcript is shorter than the published snapshot")
+                source.seek(0)
+                view = memoryview(data)
+                step = 1024 * 1024
+                for offset in range(0, len(data), step):
+                    block = view[offset:offset+step]
+                    if source.read(len(block)) != block:
+                        raise SessionError("Divergent local transcript; keep existing snapshot, resume as a fork")
+                after = _check_file(m.safe_path(path).lstat(), before)
+                if fingerprint(after) == fingerprint(before):
+                    return after
+                if after.st_size == before.st_size:
+                    raise BusyTranscript("Transcript changed during comparison; retry")
+                previous = after
+            return after  # Both passes matched while the same file grew.
+    return _retry_read(compare)
+
+
+def read_transcript(m, path, session, limit=None):
+    """Capture a fixed, validated JSONL prefix. Never edit the live file."""
+    if limit is None:
+        limit = MAX_SESSION
+    p = m.safe_path(path)
+    if p.name != sid(session) + ".jsonl" or not p.is_file():
         raise SessionError("Native session transcript not found")
-    with p.open("rb") as f:
-        before=os.fstat(f.fileno())
-        if not stat.S_ISREG(before.st_mode):
-            raise SessionError("Session transcript is not a regular file")
-        if before.st_size > limit:
-            hint = f". Run memory-sync sessions sync {session} manually" if limit == HOOK_LIMIT else ""
-            raise SessionError(f"Session transcript is {before.st_size} bytes and exceeds the {limit // 1048576} MiB limit" + hint)
-        data=f.read(limit+1)
-        after=os.fstat(f.fileno())
-        if len(data)!=before.st_size or (before.st_size,before.st_mtime_ns,before.st_ino)!=(after.st_size,after.st_mtime_ns,after.st_ino):
-            raise SessionError("Transcript changed during snapshot; retry on next hook")
-    validate_transcript(data)
-    return data
+    initial = _check_file(p.lstat(), limit=limit)
+
+    def capture():
+        with _open_local(m, p) as source:
+            before = _check_file(os.fstat(source.fileno()), initial, limit)
+            data = source.read(before.st_size)
+            after = _check_file(m.safe_path(p).lstat(), before, limit)
+            if len(data) != before.st_size or (after.st_size == before.st_size
+                                               and fingerprint(before) != fingerprint(after)):
+                raise BusyTranscript("Transcript changed during snapshot; retry")
+        end = data.rfind(b"\n") + 1
+        data = data[:end]
+        if not data or data.isspace():
+            raise BusyTranscript("Transcript empty or incomplete; waiting for a complete record")
+        validate_transcript(data)
+        return data, before
+
+    return _retry_read(capture)
+
+
+def _verify_capture(m, path, before, data):
+    current = _check_file(m.safe_path(path).lstat(), before)
+    if fingerprint(current) != fingerprint(before):
+        current = _match_prefix(m, path, before, data)
+    return current
+
 
 def project_dirs(m,root):
     if os.environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
@@ -300,7 +378,8 @@ def _publish_snapshot(m,repo,cfg,root,ident,session,device,path,limit,job):
     if not path.exists():
         raise SessionError("Native transcript does not exist yet")
     dest=m.safe_path(repo/"sessions"/ident/session/(device+".jsonl.age"))
-    data=read_transcript(m,path,session,limit)
+    data, before = read_transcript(m, path, session, limit)
+    result = dict(session=session, device=device, changed=False, snapshot_bytes=len(data))
     # The source checkout can move while a worker waits for the network.
     revision = job["revision"] if job and "revision" in job else source_revision(m, root)
     identity_path,recipient=key(m,cfg)
@@ -308,8 +387,9 @@ def _publish_snapshot(m,repo,cfg,root,ident,session,device,path,limit,job):
     published=[]
     if dest.exists():
         meta,old,published=decrypt_with_blocks(m,cfg,dest,ident,session,device)
-        if old==data and meta.get("revision")==revision:
-            return {"session":session,"device":device,"changed":False}
+        if old == data and (meta.get("revision") == revision or len(data) < before.st_size):
+            result["_source"] = _verify_capture(m, path, before, data)
+            return result
         if old.startswith(data) and old!=data:
             raise SessionError("Local transcript is older than published snapshot; use a fork")
         if not data.startswith(old):
@@ -319,6 +399,7 @@ def _publish_snapshot(m,repo,cfg,root,ident,session,device,path,limit,job):
     previous_parts=meta["parts"] if meta.get("schema")==2 else []
     encrypted,sealed,count=encode_snapshot(m,ident,session,device,revision,data,identity_path,recipient,
                                            published,previous_parts)
+    result["_source"] = _verify_capture(m, path, before, data)
     del data
     paths=[dest.relative_to(repo).as_posix()]
     parts_dir=m.safe_path(dest.parent/(device+".parts"))
@@ -338,7 +419,21 @@ def _publish_snapshot(m,repo,cfg,root,ident,session,device,path,limit,job):
     m.atomic(dest,encrypted)
     m.commit_scope(repo,paths,"session: "+ident+" "+session)
     m.log("Session snapshot committed locally: "+ident+" "+session)
-    return {"session":session,"device":device,"changed":True}
+    result["changed"] = True
+    return result
+
+def after_push(m, cfg, root, ident, result, job):
+    """Single-session paths check again after encryption and the network trip."""
+    session = result["session"]
+    path = native_path(m, root, session)
+    before = result.pop("_source")
+    current = _check_file(path.lstat(), before)
+    if current.st_size == before.st_size and fingerprint(current) != fingerprint(before):
+        raise BusyTranscript("Transcript changed during snapshot; retry")
+    result["deferred"] = current.st_size > result["snapshot_bytes"]
+    if result["deferred"]:
+        m.session_queue.follow_up(m, cfg, root, ident, session, current, result["snapshot_bytes"], job)
+
 
 def entries(m,repo,ident):
     base=m.safe_path(repo/"sessions"/ident)
@@ -496,6 +591,7 @@ def tracked_sessions(m, repo, ident, ref):
 def compare_session(m, cfg, repo, ident, session, device, blobs, path, info):
     """Compare against the fetched Git tree, never a potentially unpublished checkout."""
     identity_path, _ = key(m, cfg)
+    info = _check_file(m.safe_path(path).lstat(), info)
     stamp = fingerprint(info)
     # Only the comparison result and metadata persist. A changed key, inode,
     # timestamp, manifest or encrypted part invalidates the previous result.
@@ -521,20 +617,9 @@ def compare_session(m, cfg, repo, ident, session, device, blobs, path, info):
         return payload
 
     _, remote = decrypt(m, cfg, Path(device+".jsonl.age"), ident, session, device, read_blob)
-    if info.st_size < len(remote):
-        raise SessionError("Local transcript is shorter than the published snapshot")
-    with m.safe_path(path).open("rb") as source:
-        if fingerprint(os.fstat(source.fileno())) != stamp:
-            raise SessionError("Transcript changed during comparison")
-        step = 1024*1024
-        view = memoryview(remote)
-        for offset in range(0, len(remote), step):
-            block = view[offset:offset+step]
-            if source.read(len(block)) != block:
-                raise SessionError("Divergent local transcript; keep existing snapshot, resume as a fork")
-    if fingerprint(path.lstat()) != stamp:
-        raise SessionError("Transcript changed during comparison")
-    result = "updated" if info.st_size > len(remote) else "synced"
+    current = _match_prefix(m, path, info, remote)
+    result = "updated" if current.st_size > len(remote) else "synced"
+    signature["file"] = fingerprint(current)
     try:
         m.save_json(cache, {"signature": signature, "result": result})
     except OSError:
@@ -624,9 +709,11 @@ def sync_all(m, cfg, repo, root, ident, dry_run, jobs=None, confirmed=None, sele
     if not dry_run:
         m.prepare(repo, cfg, timeout=TRANSFER_TIMEOUT)
     remote = remote_sessions(m, repo, cfg, ident, fetch=dry_run)
+    if confirmed is None:
+        confirmed = set()
     counts = inventory(m, cfg, repo, ident, local, remote, confirmed)
     result = dict(counts, project=ident, device=device, dry_run=dry_run, uploaded=0,
-                  skipped=counts["synced"], failed=0, errors=[])
+                  skipped=counts["synced"], failed=0, errors=[], deferred=0, deferred_sessions=[])
     if dry_run:
         return result
     result["errors"] = list(counts["unknown_sessions"])
@@ -636,19 +723,24 @@ def sync_all(m, cfg, repo, root, ident, dry_run, jobs=None, confirmed=None, sele
     allowed = {f"sessions/{ident}/{row['session']}/{device}" for row in counts["pending_sessions"]}
     queued = check_queued_paths(m, repo, allowed)
     uploaded = set()
+    snapshots = {}
     for item in counts["pending_sessions"]:
         session = item["session"]
         try:
             # snapshot validates the existing copy and only extends matching
             # history. It reuses an identical local commit after a failed push.
-            snapshot(m, repo, cfg, root, ident, session, job=(jobs or {}).get(session),
-                     expected=(selection or {}).get(session))
+            snapshots[session] = snapshot(m, repo, cfg, root, ident, session,
+                                          job=(jobs or {}).get(session), expected=(selection or {}).get(session))
         except SessionError as exc:
             if f"sessions/{ident}/{session}/{device}" in queued:
                 raise  # Never push a damaged or divergent queued copy.
             result["errors"].append({"session": session, "error": str(exc)})
             continue
-        uploaded.add((session, device))
+        if snapshots[session]["changed"] or f"sessions/{ident}/{session}/{device}" in queued:
+            uploaded.add((session, device))
+        else:
+            result["skipped"] += 1
+    staged = remote
     if uploaded:
         staged = tracked_sessions(m, repo, ident, "HEAD")
         changed = {pair for pair in set(staged) | set(remote)
@@ -659,9 +751,31 @@ def sync_all(m, cfg, repo, root, ident, dry_run, jobs=None, confirmed=None, sele
         result["uploaded"] = len(uploaded)
         if published is not None:
             published.update(sid for sid, _ in uploaded)
-        if confirmed is not None:
-            confirmed.clear()
-        result.update(inventory(m, cfg, repo, ident, selected_sessions(m, root, selection), staged, confirmed))
+    if snapshots:
+        # Already-synced sessions can grow while another upload is in flight.
+        captured = {name: (info, info.st_size) for name, info, _ in local if name in confirmed}
+        captured.update({name: (row["_source"], row["snapshot_bytes"]) for name, row in snapshots.items()})
+        confirmed.clear()
+        latest = selected_sessions(m, root, selection)
+        result.update(inventory(m, cfg, repo, ident, latest, staged, confirmed))
+        # A valid published prefix is progress, even with a newer local tail.
+        # Only queue updated copies whose published history was verified.
+        by_id = {name: (info, path) for name, info, path in latest}
+        for item in result["pending_sessions"]:
+            name = item["session"]
+            if item["reason"] != "updated" or name not in captured:
+                continue
+            before, size = captured[name]
+            current = _check_file(m.safe_path(by_id[name][1]).lstat(), before)
+            m.session_queue.follow_up(m, cfg, root, ident, name, current, size, (jobs or {}).get(name))
+            result["deferred_sessions"].append(name)
+        result["deferred"] = len(result["deferred_sessions"])
+        if result["deferred"]:
+            m.session_queue.start(m)
+        previous_errors = {row["session"] for row in result["errors"]}
+        result["errors"].extend(row for row in result["unknown_sessions"] if row["session"] not in previous_errors)
+        for name in captured.keys() - by_id.keys():
+            result["errors"].append(dict(session=name, error="Transcript disappeared after upload"))
     result["failed"] = len(result["errors"])
     return result
 
@@ -769,7 +883,10 @@ def command(m,args):
         if args.action=="sync":
             result=snapshot(m,repo,cfg,root,ident,args.session,job=jobs.get(args.session))
             m.push(repo, cfg, timeout=TRANSFER_TIMEOUT)
-            if args.session in jobs:
+            after_push(m, cfg, root, ident, result, jobs.get(args.session))
+            if result["deferred"]:
+                m.session_queue.start(m)
+            elif args.session in jobs:
                 m.session_queue.finish(m,jobs[args.session])
             print(json.dumps(result,indent=2))
             return

@@ -12,7 +12,7 @@ import uuid
 LIMIT = 50
 RUN_FILE = re.compile(r"[0-9]{19,20}-[a-f0-9]{12}\.json")
 TOTALS = ("projects unique_projects skipped sessions_unchecked memory_changes rule_changes "
-          "sessions_local sessions_shared sessions_ambiguous sessions_uploaded sessions_pending queued "
+          "sessions_local sessions_shared sessions_ambiguous sessions_uploaded sessions_pending sessions_deferred queued "
           "learning_pending conflicts errors")
 SCOPES = {
     "discovery": "Check configured roots, authorizations and colliding checkout paths.",
@@ -93,7 +93,7 @@ def record(m, result, started):
             "ref": _ref(m, row.get("checkout", "")),
             "memory": dict(_counts(memory, "changes local"), conflicts=len(memory.get("conflicts", []))),
             "sessions": _counts(row.get("sessions", {}), "local shared ambiguous new updated pending "
-                                "synced unknown queued uploaded retried"),
+                                "synced unknown queued uploaded retried deferred"),
             "learning": _counts(row.get("learning", {}), "pending ready accepted failed"),
             "failed": [s for s in ("memory", "sessions", "learning") if row.get(s, {}).get("error")],
         })
@@ -282,7 +282,8 @@ def _print(report):
     for run in runs:
         flags = (" --dry-run" if run.get("dry_run") else "") + (" --memory-only" if run.get("memory_only") else "")
         print(run.get("finished"), "sync-all" + flags, "OK" if run.get("ok") else "FAILED",
-              "uploaded", run["summary"].get("sessions_uploaded", "?"), "conflicts", run["summary"].get("conflicts", "?"))
+              "uploaded", run["summary"].get("sessions_uploaded", "?"),
+              "deferred", run["summary"].get("sessions_deferred", 0), "conflicts", run["summary"].get("conflicts", "?"))
         for error in run["errors"]:
             ref = error.get("ref", "")
             path = json.dumps(paths[ref], ensure_ascii=False) if isinstance(ref, str) and ref in paths else ref

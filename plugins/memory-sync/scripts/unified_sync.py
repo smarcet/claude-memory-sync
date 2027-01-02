@@ -91,6 +91,7 @@ class Batch:
         self.plan = {}
         self.retried = defaultdict(set)
         self.published = defaultdict(set)
+        self.deferred = set()
         self.rules = {"enabled": not self.memory_only and m.rules_enabled(self.cfg)}
         self.skipped_details = []
         self.skipped = 0
@@ -227,7 +228,7 @@ class Batch:
         for root, group in self.plan.items():
             row = self.rows[root]
             report = row["sessions"]
-            report.update(local=len(group["local"]), shared=group["shared"], ambiguous=group["ambiguous"])
+            report.update(local=len(group["local"]), deferred=0, shared=group["shared"], ambiguous=group["ambiguous"])
             if root in errors or group["ambiguous"]:
                 message = errors.get(root, "Ambiguous session ID across transcripts. Inspect the project's checkouts.")
                 report["error"] = self.error("sessions", self.m.SyncError(message), row["project"], root)
@@ -269,7 +270,15 @@ class Batch:
                 confirmed.clear()
                 result = sessions.sync_all(m, cfg, repo, root, ident, False, jobs, confirmed,
                                            selection=selection, published=self.published[root])
-                report.update({k: result[k] for k in keys}, uploaded=result["uploaded"])
+                report.update({k: result[k] for k in keys}, uploaded=result["uploaded"], deferred=result["deferred"])
+                for sid in result["deferred_sessions"]:
+                    source = jobs.get(sid, {}).get("root", str(root))
+                    self.deferred.add((source, ident, sid))
+                    # The plan already proved all references name the same
+                    # transcript. Keep just the selected durable continuation.
+                    for other in group["jobs"].get(sid, []):
+                        if other["root"] != source:
+                            queue.finish(m, other)
                 if result["failed"]:
                     report["failed"] = result["failed"]
                     for problem in dict.fromkeys(e["error"] for e in result["errors"]):
@@ -277,7 +286,7 @@ class Batch:
             for sid in confirmed.intersection(jobs):
                 for job in group["jobs"][sid]:
                     queue.finish(m, job)  # Checks the job generation again.
-            if (report["pending"] or report["unknown"]) and not report.get("failed"):
+            if (report["pending"] > report["deferred"] or report["unknown"]) and not report.get("failed"):
                 problem = (counts["unknown_sessions"][0]["error"] if counts["unknown_sessions"]
                            else "Unconfirmed sessions remain. Inspect sessions status.")
                 report["error"] = self.error("sessions", m.SyncError(problem), ident, root)
@@ -301,7 +310,10 @@ class Batch:
             if row["sessions"]["enabled"]:
                 row["sessions"]["queued"] = sum(j["root"] == str(root) and j["project"] == row["project"]
                                                 for j in jobs)
-        if jobs and not self.dry:
+        # A confirmed prefix can have a healthy background continuation.
+        # Never hide unrelated, blocked or failed jobs in the same checkout.
+        if not self.dry and any(j.get("blocked") or j.get("error") or
+                                (j["root"], j["project"], j["session"]) not in self.deferred for j in jobs):
             self.error("queue", self.m.SyncError("Queued transfers remain. Inspect sessions status in the source checkout."))
         return len(jobs)
 
@@ -343,6 +355,7 @@ class Batch:
                        memory_changes=sum(r["memory"].get("changes", 0) for r in rows),
                        rule_changes=self.rules.get("changes", 0),
                        sessions_uploaded=sum(r["sessions"].get("uploaded", 0) for r in rows),
+                       sessions_deferred=len(self.deferred),
                        sessions_pending=sum(r["sessions"].get("pending", 0) for r in rows),
                        queued=queued, learning_pending=sum(pending.values()),
                        conflicts=len(self.rules.get("conflicts", [])) +

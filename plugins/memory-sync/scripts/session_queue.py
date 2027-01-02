@@ -15,6 +15,7 @@ import project_identity
 import session_sync as sessions
 
 DEBOUNCE = 120
+MAX_WAIT = 2 * DEBOUNCE
 RETRY_BASE = 15
 RETRY_CAP = 900
 INLINE_GRACE = 45
@@ -108,12 +109,20 @@ def enqueue(m, event):
                destination=cfg["destination_id"], device=s["device"], session=session,
                generation=uuid.uuid4().hex, attempts=0, due=now+delay, large=large,
                final=final, stamp=[stat.st_size, stat.st_mtime_ns])
+    if large and not final:
+        job["deadline"] = now + MAX_WAIT
     with guard(m) as directory:
         if not eligible(m.read_json(m.CONFIG), job):
             return None
         target = m.safe_path(path_for(directory, job))
         if target.is_file():
             old = m.read_json(target)
+            if large and not final and old.get("large") and not old.get("final"):
+                # Continuous turns must not postpone a large upload forever.
+                job["deadline"] = old.get("deadline", job["deadline"])
+                if old.get("active") and not old.get("blocked"):
+                    job["deadline"] = min(job["deadline"], old["due"])
+                job["due"] = min(job["due"], job["deadline"])
             # Async Stop can arrive just after the closing event.
             if old.get("final") and not final and old.get("stamp") == job["stamp"]:
                 return old
@@ -129,9 +138,37 @@ def summary(m, project, device):
         with guard(m) as directory:
             for job in read_jobs(m, directory):
                 if job["project"] == project and job["device"] == device:
-                    rows.append({k: job[k] for k in ("session", "due", "attempts", "error", "blocked")
+                    rows.append({k: job[k] for k in ("session", "due", "attempts", "error", "blocked", "active")
                                  if k in job})
     return {"queued": len(rows), "queue": rows}
+
+
+def retry_delay(attempts):
+    return min(RETRY_CAP, RETRY_BASE * 2**min(8, attempts-1))
+
+
+def follow_up(m, cfg, root, ident, session, info, watermark, job=None):
+    """Keep a durable job for bytes beyond a verified, published JSONL prefix."""
+    settings = sessions.authorize(cfg, ident)
+    seed = job or dict(project=ident, root=str(root), config_dir=str(m.config_dir()),
+                       revision=sessions.source_revision(m, root), destination=cfg["destination_id"],
+                       device=settings["device"], session=session, final=False)
+    with guard(m) as directory:
+        if not eligible(m.read_json(m.CONFIG), seed):
+            raise sessions.SessionError("Active session is no longer authorized")
+        target = m.safe_path(path_for(directory, seed))
+        if target.exists() and (job is None or not same_job(m, target, job)):
+            # Another turn has already arranged the next upload.
+            return
+        if job is not None and not target.exists():
+            raise sessions.SessionError("Session job removed during sync")
+        attempts = seed.get("attempts", 0) + 1 if seed.get("watermark") == watermark else 1
+        updated = dict(seed, generation=uuid.uuid4().hex, active=True, watermark=watermark,
+                       attempts=attempts, due=time.time()+retry_delay(attempts),
+                       large=info.st_size > sessions.HOOK_LIMIT, stamp=[info.st_size, info.st_mtime_ns])
+        for name in ("error", "blocked", "deadline"):
+            updated.pop(name, None)
+        m.save_json(target, updated)
 
 
 def finish(m, job, failure=None, blocked=False):
@@ -143,7 +180,7 @@ def finish(m, job, failure=None, blocked=False):
             path.unlink()
             return
         attempts = job["attempts"] + 1
-        delay = min(RETRY_CAP, RETRY_BASE * 2**min(8, attempts-1))
+        delay = retry_delay(attempts)
         updated = dict(job, attempts=attempts, due=time.time()+delay, error=failure,
                        blocked=blocked, generation=uuid.uuid4().hex)
         m.save_json(path, updated)
@@ -192,8 +229,9 @@ def publish(m, job, wait=3):
         with guard(m) as directory:
             if not same_job(m, path_for(directory, job), job):
                 return
-        sessions.snapshot(m, repo, cfg, root, ident, session, job=job)
+        result = sessions.snapshot(m, repo, cfg, root, ident, session, job=job)
         m.push(repo, cfg, timeout=sessions.TRANSFER_TIMEOUT)
+        sessions.after_push(m, cfg, root, ident, result, job)
     final_memory_pass(m, job)
 
 
@@ -216,8 +254,8 @@ def run_job(m, job, wait=3):
     except Exception as exc:
         # Never log subprocess output, key paths or transcript text.
         error = str(exc) if isinstance(exc, (m.SyncError, sessions.SessionError)) else type(exc).__name__
-        blocked = isinstance(exc, sessions.SessionError) and not any(
-            term in error.lower() for term in ("incomplete", "changed during snapshot", "timed out"))
+        blocked = (isinstance(exc, sessions.SessionError) and not isinstance(exc, sessions.BusyTranscript)
+                   and "timed out" not in error.lower())
         finish(m, job, error, blocked)
         m.log(f"Session queue {job['session']} {'paused' if blocked else 'retry'}: {error}")
         if blocked:
