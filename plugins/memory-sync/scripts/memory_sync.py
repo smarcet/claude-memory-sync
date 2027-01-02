@@ -22,7 +22,7 @@ import rule_policy
 import diagnostics
 import project_identity
 
-VERSION = "1.3.6"
+VERSION = "1.3.7"
 
 HOME = Path.home()
 DATA = Path(os.environ.get("CLAUDE_MEMORY_SYNC_HOME", str(HOME / ".local/share/claude-memory-sync"))).expanduser().resolve()
@@ -531,6 +531,8 @@ def sync(cwd, event=None, override=None, prefer=None, selected=None, wait=0, inc
             except (session_sync.SessionError,SyncError,OSError,ValueError,KeyError) as e:
                 log("Session skipped: "+(str(e) if isinstance(e,(SyncError,session_sync.SessionError)) else type(e).__name__))
         push(repo,cfg)
+        if "session" in result:
+            session_sync.after_push(sys.modules[__name__], cfg, root, ident, result["session"], job)
         return result
 
 def rules_status(cfg, **extra):
