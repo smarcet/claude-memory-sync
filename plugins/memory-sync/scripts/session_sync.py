@@ -109,13 +109,7 @@ def project_dirs(m,root):
         raise SessionError("Custom Claude project directory not supported for sessions")
     cfg=m.config_dir()
     m.safe_path(cfg)
-    main=root
-    common=Path(m.git(root,"rev-parse","--git-common-dir").stdout.strip())
-    if not common.is_absolute():
-        common=root/common
-    common=common.resolve()
-    if common.name==".git":
-        main=common.parent
+    main=m.main_checkout(root)
     return {cfg/"projects"/m.slug(root),cfg/"projects"/m.slug(main)}
 
 def native_path(m,root,session):
@@ -285,12 +279,15 @@ def source_revision(m, root):
     p = m.git(root, "rev-parse", "--verify", "HEAD", check=False)
     return p.stdout.strip() if p.returncode == 0 else None
 
-def snapshot(m,repo,cfg,root,ident,session,job=None):
+def snapshot(m,repo,cfg,root,ident,session,job=None,expected=None):
     # For the CLI and the queue worker: a transcript of any supported size,
     # found by its session id.
     device=device_id(authorize(cfg,ident)["device"])
     session=sid(session)
-    return _publish_snapshot(m,repo,cfg,root,ident,session,device,native_path(m,root,session),MAX_SESSION,job)
+    path = native_path(m, root, session)
+    if expected is not None and path != expected:
+        raise SessionError("Transcript path changed during sync-all. Retry.")
+    return _publish_snapshot(m,repo,cfg,root,ident,session,device,path,MAX_SESSION,job)
 
 def snapshot_from_hook(m,repo,cfg,root,ident,event,job):
     # For Stop and SessionEnd: the transcript the hook names, and only when it
@@ -340,7 +337,7 @@ def _publish_snapshot(m,repo,cfg,root,ident,session,device,path,limit,job):
             m.atomic(part,sealed[number])
     m.atomic(dest,encrypted)
     m.commit_scope(repo,paths,"session: "+ident+" "+session)
-    m.log("Session snapshot synchronized: "+ident+" "+session)
+    m.log("Session snapshot committed locally: "+ident+" "+session)
     return {"session":session,"device":device,"changed":True}
 
 def entries(m,repo,ident):
@@ -611,9 +608,19 @@ def check_queued_paths(m, repo, allowed):
         prefixes.add(prefix)
     return prefixes
 
-def sync_all(m, cfg, repo, root, ident, dry_run, jobs=None, confirmed=None):
-    device = authorize(cfg, ident)["device"]
+def selected_sessions(m, root, selection):
+    """Recheck a batch's sources without picking up a sibling's sessions."""
     local = local_sessions(m, root)
+    if selection is None:
+        return local
+    chosen = [item for item in local if item[0] in selection]
+    if {sid: path for sid, _, path in chosen} != selection:
+        raise SessionError("Transcript paths changed during sync-all. Retry.")
+    return chosen
+
+def sync_all(m, cfg, repo, root, ident, dry_run, jobs=None, confirmed=None, selection=None, published=None):
+    device = authorize(cfg, ident)["device"]
+    local = selected_sessions(m, root, selection)
     if not dry_run:
         m.prepare(repo, cfg, timeout=TRANSFER_TIMEOUT)
     remote = remote_sessions(m, repo, cfg, ident, fetch=dry_run)
@@ -634,7 +641,8 @@ def sync_all(m, cfg, repo, root, ident, dry_run, jobs=None, confirmed=None):
         try:
             # snapshot validates the existing copy and only extends matching
             # history. It reuses an identical local commit after a failed push.
-            snapshot(m, repo, cfg, root, ident, session, job=(jobs or {}).get(session))
+            snapshot(m, repo, cfg, root, ident, session, job=(jobs or {}).get(session),
+                     expected=(selection or {}).get(session))
         except SessionError as exc:
             if f"sessions/{ident}/{session}/{device}" in queued:
                 raise  # Never push a damaged or divergent queued copy.
@@ -649,9 +657,11 @@ def sync_all(m, cfg, repo, root, ident, dry_run, jobs=None, confirmed=None):
             raise SessionError("Unexpected snapshots in the private clone. Review Git status and ignore rules.")
         m.push(repo, cfg, timeout=TRANSFER_TIMEOUT)
         result["uploaded"] = len(uploaded)
+        if published is not None:
+            published.update(sid for sid, _ in uploaded)
         if confirmed is not None:
             confirmed.clear()
-        result.update(inventory(m, cfg, repo, ident, local_sessions(m, root), staged, confirmed))
+        result.update(inventory(m, cfg, repo, ident, selected_sessions(m, root, selection), staged, confirmed))
     result["failed"] = len(result["errors"])
     return result
 

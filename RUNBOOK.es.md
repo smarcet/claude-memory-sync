@@ -1,43 +1,10 @@
 # Claude Memory Sync · Guía de operación
 
-[English](RUNBOOK.md) · [README](README.md) · [Versión documentada](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.4)
+[English](RUNBOOK.md) · [README](README.md) · [Versión documentada](https://github.com/smarcet/claude-memory-sync/releases/tag/v1.3.5)
 
-**Ubuntu y macOS · 1.3.4** · [Referencia de comandos](#referencia-de-comandos)
+**Ubuntu y macOS · 1.3.5** · [Referencia de comandos](#referencia-de-comandos)
 
-[Activar todas las reglas](#actualizar-y-activar-todas-las-reglas) · [Aprobar por lote](#aprobar-decisiones-de-todos-los-proyectos) · [Sincronizar todo](#sincronizar-todo) · [Reglas globales](#reglas-globales) · [Decisiones de revisión](#decisiones-de-revisión) · [Cambiar de equipo](#cambiar-de-equipo) · [Actualizar](#actualizar) · [Instalar](#instalar) · [Activar sesiones](#activar-sesiones) · [Verificar](#verificar) · [Resolver errores](#resolver-errores)
-
-## Actualizar y activar todas las reglas
-
-**Una vez en Ubuntu y después en la Mac.** Si ya instalaste el plugin y lo clonaste en `~/git/claude-memory-sync`, dejá terminar las transferencias y cerrá Claude en ambos equipos. El último comando sincroniza las reglas de inmediato en ambos sentidos. Solo usalo si podés compartirlas en texto plano y confiás en todos los que escriben en el repo privado.
-
-Para revisar primero o dejar archivos afuera, [actualizá sin activar](#actualizar) y seguí los pasos de [reglas globales](#reglas-globales).
-
-```bash
-cd "$HOME/git/claude-memory-sync" &&
-git switch main &&
-git pull --ff-only origin main &&
-bash install.sh --upgrade &&
-memory-sync version &&
-memory-sync rules allow-all
-```
-
-Buscá `1.3.4`, `"allow_all": true` y `"conflicts": []`. Revisá `protected` para ver qué reglas de Quality Layer se preservaron y `skipped` para ver otras omisiones. [Confirmá qué llegó a GitHub](#ver-lo-que-llegó-a-github). Si también había reglas propias en la Mac, ejecutá `memory-sync rules sync` en Ubuntu para recibirlas ahora. Reiniciá Claude.
-
-**Si ya tenés la 1.3.3 o una posterior**, alcanza con `memory-sync rules allow-all` en cada equipo y perfil de Claude. Las reglas nuevas se detectan en la próxima sincronización sin tener que autorizarlas una por una.
-
-## Uso diario
-
-Con la 1.3.4 instalada, desde cualquier carpeta de Ubuntu o macOS ejecutá un solo comando.
-
-```bash
-memory-sync sync-all
-```
-
-**Al cambiar de equipo**, ejecutalo primero en origen y después en destino. Si querés continuar la conversación, entrá en el proyecto de destino y ejecutá `memory-sync sessions resume --latest`.
-
-**La primera vez**, revisá `memory-sync sync-all --dry-run` antes del envío. Si habilitaste sesiones, también puede subir conversaciones antiguas cifradas. Para sincronizar solo las memorias de los proyectos, usá `memory-sync sync-all --memory-only`.
-
-**Cómo saber si terminó.** Buscá `"ok": true` y `"dry_run": false`. En `summary`, verificá que `sessions_pending`, `sessions_unchecked` y `queued` estén en cero. Si `learning_pending` es mayor que cero, [revisá los pendientes](#aprobar-decisiones-de-todos-los-proyectos). [Ver el detalle](#comprobar-el-resultado).
+[Actualizar](#actualizar) · [Diagnóstico](#diagnosticar-la-sincronización) · [Activar todas las reglas](#actualizar-y-activar-todas-las-reglas) · [Aprobar por lote](#aprobar-decisiones-de-todos-los-proyectos) · [Sincronizar todo](#sincronizar-todo) · [Reglas globales](#reglas-globales) · [Decisiones de revisión](#decisiones-de-revisión) · [Cambiar de equipo](#cambiar-de-equipo) · [Instalar](#instalar) · [Activar sesiones](#activar-sesiones) · [Verificar](#verificar) · [Resolver errores](#resolver-errores)
 
 ## Actualizar
 
@@ -49,12 +16,35 @@ git switch main &&
 git pull --ff-only origin main &&
 bash install.sh --upgrade &&
 memory-sync version &&
-claude plugin list
+claude plugin list &&
+memory-sync doctor
 ```
 
-Comprobá la versión y reiniciá Claude. Se conservan permisos, claves y configuración. No hace falta repetir la instalación inicial ni volver a autorizar los proyectos.
+Buscá `1.3.5` en la CLI y en la lista de plugins. [Revisá el diagnóstico local](#diagnosticar-la-sincronización) antes de reiniciar Claude. Se conservan permisos, claves y configuración. No hace falta repetir la instalación inicial ni volver a autorizar los proyectos.
 
-Para instalar específicamente la versión 1.3.4, usá el [ZIP de la versión](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.4/claude-memory-sync-1.3.4.zip) en una carpeta nueva y ejecutá desde `bash install.sh --upgrade` en adelante.
+Para instalar específicamente la versión 1.3.5, usá el [ZIP de la versión](https://github.com/smarcet/claude-memory-sync/releases/download/v1.3.5/claude-memory-sync-1.3.5.zip) en una carpeta nueva y ejecutá desde `bash install.sh --upgrade` en adelante.
+
+**Antes de la primera sincronización**, revisá la vista previa en **cada** equipo. Si usaste `--authorize-all`, es posible que ya hayas autorizado repositorios anidados que las versiones anteriores pasaban por alto.
+
+```bash
+memory-sync sync-all --dry-run
+```
+
+Revisá `projects[].checkout` y `errors`. Para dejar un proyecto afuera, entrá en su carpeta y ejecutá `memory-sync exclude "$(git remote get-url origin)"` en cada equipo. Esto [cancela sus envíos en cola](README.md#change-project-access). Si el alcance es correcto, seguí con el paso de abajo.
+
+## Uso diario
+
+Con la 1.3.5 instalada, desde cualquier carpeta de Ubuntu o macOS ejecutá un solo comando.
+
+```bash
+memory-sync sync-all
+```
+
+**Al cambiar de equipo**, ejecutalo primero en origen y después en destino. Si querés continuar la conversación, entrá en el proyecto de destino y ejecutá `memory-sync sessions resume --latest`.
+
+Si habilitaste sesiones, `sync-all` también puede subir conversaciones antiguas cifradas. Para sincronizar solo las memorias de los proyectos, usá `memory-sync sync-all --memory-only`.
+
+**Cómo saber si terminó.** Buscá `"ok": true` y `"dry_run": false`. En `summary`, verificá que `sessions_pending`, `sessions_unchecked` y `queued` estén en cero. Si `learning_pending` es mayor que cero, [revisá los pendientes](#aprobar-decisiones-de-todos-los-proyectos). [Ver el detalle](#comprobar-el-resultado).
 
 ## Aprobar decisiones de todos los proyectos
 
@@ -106,7 +96,7 @@ memory-sync rules status
 memory-sync sync-all --dry-run
 ```
 
-La vista previa muestra cantidades locales y compara sesiones autorizadas con el remoto. Para compararlas puede descargar objetos Git y actualizar la caché. No sube archivos ni modifica la cola. Tampoco simula la combinación de Markdown ni procesa decisiones nuevas. Para revisar los UUID de un proyecto, entrá en su carpeta y ejecutá `memory-sync sessions sync-all --dry-run`.
+La vista previa guarda un resumen local, muestra cantidades locales y compara sesiones autorizadas con el remoto. Para compararlas puede descargar objetos Git y actualizar la caché. No sube archivos ni modifica la cola. Tampoco simula la combinación de Markdown ni procesa decisiones nuevas. Para revisar los UUID de un proyecto, entrá en su carpeta y ejecutá `memory-sync sessions sync-all --dry-run`.
 
 Si el alcance es correcto, ejecutá este comando en origen. Cuando termine, revisá el alcance en destino y repetí el comando allí. **Los dos equipos pueden subir cambios.**
 
@@ -121,11 +111,13 @@ memory-sync sync-all
 
 ### Comprobar el resultado
 
-El comando devuelve un único objeto JSON. Si usabas un script que leía una línea por proyecto, recorré el arreglo `projects`. Revisá `ok`, `dry_run`, `memory_only` y el resumen `summary`.
+El comando devuelve un único objeto JSON. Mantenelo en privado porque incluye rutas locales. Revisá `ok`, `dry_run`, `memory_only` y el resumen `summary`.
 
 | Campos de `summary` | Qué revisar |
 | --- | --- |
-| `projects`, `skipped` | Compará los proyectos incluidos con tus raíces, remotos y exclusiones. |
+| `projects`, `unique_projects`, `skipped` | Carpetas incluidas, proyectos distintos y carpetas omitidas. Buscá la ruta y el motivo en `skipped_details`. |
+| `sessions_local`, `sessions_shared` | Sesiones locales y referencias adicionales en otros worktrees. Para el total de sesiones usá solo el primer número. |
+| `sessions_ambiguous` | IDs de sesión con archivos distintos en el mismo proyecto. Esas sesiones quedan sin enviar. |
 | `memory_changes`, `rule_changes` | Cuentan cambios en ambos sentidos. Cero puede indicar que ambas copias ya coinciden. |
 | `sessions_uploaded`, `sessions_pending`, `queued` | Para confirmar un envío completo buscá cero pendientes y cero en cola. Una misma sesión puede figurar en ambas cantidades. |
 | `sessions_unchecked` | Proyectos con permiso de sesiones cuya comparación quedó incompleta. Revisá `errors` antes de confiar en el conteo de pendientes. |
@@ -135,6 +127,52 @@ El comando devuelve un único objeto JSON. Si usabas un script que leía una lí
 En la vista previa fijate en `global.local` y en los campos `memory.local` y `sessions.local` de cada proyecto cuando estén disponibles. Si falla un paso, un cero puede indicar que faltó verificar datos.
 
 El código de salida `0` indica que terminó la operación solicitada. Una vista previa exitosa no confirma una subida. El código `3` avisa que quedaron errores, conflictos o trabajo incompleto. Es posible que otros cambios ya hayan llegado a GitHub. El código `1` puede indicar un problema de configuración. [Corregí la causa](#resolver-errores) y repetí el comando.
+
+## Diagnosticar la sincronización
+
+**¿La última ejecución subió algo?** En el equipo de origen, usá el mismo perfil de Claude. Ejecutá estos comandos desde cualquier carpeta.
+
+```bash
+memory-sync doctor
+memory-sync doctor --json --history 5
+```
+
+1. `doctor` revisa este equipo sin conectarse a GitHub. Comprobá la configuración, el clon privado, la clave y herramientas de sesiones, la cola y las reglas protegidas. Conserva tus archivos y hooks. El código `3` indica que falló una comprobación actual. Si solo hay advertencias, devuelve `0`. [Probá Quality Layer](#verificar) aparte con una revisión real.
+2. En el JSON, `last_sync` muestra la última ejecución registrada de `sync-all` sin `--dry-run`. Si figura `null`, no queda ninguna en el historial. Revisá `ok`, `memory_only`, `summary.sessions_uploaded` y `errors`. La vista previa siempre muestra cero subidas. Una ejecución real también puede mostrar cero si los archivos ya coinciden.
+3. Para revisar una carpeta, buscá su ruta en `projects[].checkout` y anotá el valor de `ref` de esa fila. Buscá el mismo `ref` en `last_sync.projects` y mirá `sessions.uploaded`. Para comparar las sesiones autorizadas con el remoto ahora, usá `memory-sync sync-all --dry-run`.
+
+`--history N` admite de 1 a 50 y por defecto muestra una ejecución. La carpeta local `history/` conserva las últimas 50 ejecuciones de `sync-all` por perfil de Claude, incluidas las vistas previas. Los registros incluyen fecha y hora UTC, cantidades, opciones, identificadores de carpeta calculados con un hash y categorías de error. Mantené el JSON en privado porque el inventario actual incluye nombres de proyectos y rutas.
+
+En el JSON, si hay una referencia local de la rama remota, `clone.ahead` y `clone.behind` comparan el clon privado con la última referencia descargada. GitHub puede haber cambiado desde entonces.
+
+**Falta un repo.** Con `memory-sync status` revisá las carpetas raíz y los permisos. La búsqueda sigue dentro de otros repositorios. Por ejemplo, `~/git/team/api` puede aparecer aunque `~/git/team` tenga su propio `.git`. Se omiten enlaces simbólicos, carpetas ocultas, `vendor`, `node_modules` y el clon privado. Revisá `missing_roots` y `skipped` en `doctor --json`, o `skipped_details` y `errors` en la vista previa. En la carpeta del proyecto, verificá el origen y los worktrees.
+
+```bash
+git remote get-url origin
+git worktree list
+memory-sync sessions status
+```
+
+**El proyecto figura dos veces.** Revisá `checkout` en ambas filas. Si `app` y `app-fix` comparten tres archivos de sesión, el lote muestra dos carpetas, un proyecto, `sessions_local: 3` y `sessions_shared: 3`. Son tres conversaciones. Cada archivo cuenta una vez en `sessions.local` de una carpeta y la referencia adicional figura en `sessions.shared` de la otra. Si hay un cuarto archivo exclusivo de `app-fix`, también se procesa. Evitá sumar los dos resultados individuales de `sessions status`. Los proyectos con nombres parecidos y distintos orígenes siguen separados.
+
+## Actualizar y activar todas las reglas
+
+**Una vez en Ubuntu y después en la Mac.** Si ya instalaste el plugin y lo clonaste en `~/git/claude-memory-sync`, dejá terminar las transferencias y cerrá Claude en ambos equipos. El último comando sincroniza las reglas de inmediato en ambos sentidos. Solo usalo si podés compartirlas en texto plano y confiás en todos los que escriben en el repo privado.
+
+Para revisar primero o dejar archivos afuera, [actualizá sin activar](#actualizar) y seguí los pasos de [reglas globales](#reglas-globales).
+
+```bash
+cd "$HOME/git/claude-memory-sync" &&
+git switch main &&
+git pull --ff-only origin main &&
+bash install.sh --upgrade &&
+memory-sync version &&
+memory-sync rules allow-all
+```
+
+Buscá `1.3.5`, `"allow_all": true` y `"conflicts": []`. Revisá `protected` para ver qué reglas de Quality Layer se preservaron y `skipped` para ver otras omisiones. [Confirmá qué llegó a GitHub](#ver-lo-que-llegó-a-github). Si también había reglas propias en la Mac, ejecutá `memory-sync rules sync` en Ubuntu para recibirlas ahora. Reiniciá Claude.
+
+**Si ya tenés la 1.3.3 o una posterior**, alcanza con `memory-sync rules allow-all` en cada equipo y perfil de Claude. Las reglas nuevas se detectan en la próxima sincronización sin tener que autorizarlas una por una.
 
 ## Reglas globales
 
@@ -411,6 +449,8 @@ Para probar los hooks, evitá `sync`, `sync-all` y `flush` durante la prueba. Pa
 
 | Síntoma | Qué hacer |
 | --- | --- |
+| La CLI no reconoce `doctor` o muestra una versión vieja | Usá `type -a memory-sync` para ubicar el ejecutable y [actualizá la copia instalada](#actualizar) en este equipo. Un `git pull` en el repo público solo actualiza el código fuente. |
+| Dos archivos locales del mismo proyecto tienen el mismo UUID | El lote omite esa sesión. Conservá los dos archivos. Verificá las rutas con `memory-sync doctor --json` y ejecutá `memory-sync sessions sync-all --dry-run` en cada carpeta antes de elegir el origen. |
 | `sync-all` devuelve código `3` | Revisá el detalle de errores y [conflictos](#diagnóstico-y-conflictos). Si falta un archivo en cola, verificá el proyecto, el perfil de Claude y la ubicación del original con `memory-sync sessions status` en origen. Conservá las copias y reintentá después de corregir la causa. |
 | `--memory-only` no puede subir commits anteriores | Revisá los commits sin publicar del clon privado. Este modo bloquea el envío cuando hay cambios previos fuera de su alcance. Verificá su contenido y los permisos antes de decidir qué subir. |
 | Quedan decisiones en `held` | El código `0` permite que queden casos para revisión. Verificá las reglas autorizadas, posibles cambios manuales o decisiones distintas sobre el mismo tema, incluso entre proyectos para una regla global. No autorices archivos de Quality Layer para resolver un bloqueo. |
@@ -463,6 +503,8 @@ En cada equipo, procesá primero las colas que quieras conservar. Si activaste l
 
 | Quiero | Dónde | Comando |
 | --- | --- | --- |
+| Revisar la configuración sin conexión | Cualquier carpeta | `memory-sync doctor` |
+| Consultar las últimas ejecuciones | Cualquier carpeta | `memory-sync doctor --json --history 5` |
 | Revisar el alcance antes de sincronizar | Cualquier carpeta | `memory-sync sync-all --dry-run` |
 | Sincronizar todo lo autorizado | Cualquier carpeta | `memory-sync sync-all` |
 | Sincronizar solo notas de los proyectos detectados | Cualquier carpeta | `memory-sync sync-all --memory-only` |
