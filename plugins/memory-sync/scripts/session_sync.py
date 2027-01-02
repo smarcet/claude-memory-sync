@@ -723,7 +723,7 @@ def command(m,args):
                 s=allow_project(m,cfg,ident)
             elif args.action=="enable":
                 if not args.authorize_all and not args.allow:
-                    raise SessionError("Choose --authorize-all or one or more --allow Git remotes")
+                    raise SessionError("Choose --authorize-all or one or more --allow URLs or local/NAME IDs")
                 p=identity(m,cfg,args.identity)
                 if not shutil.which("age"):
                     raise SessionError("Install age and age-keygen first")
@@ -735,7 +735,7 @@ def command(m,args):
                 s={"enabled":True,"identity":str(p),"recipient":recipient,
                    "device":s.get("device") or uuid.uuid4().hex,
                    "all_authorized_projects":args.authorize_all,
-                   "allowed":sorted({m.remote_id(x) for x in args.allow})}
+                   "allowed":sorted({m.project_grant(x) for x in args.allow})}
                 cfg["sessions"]=s
                 m.save_json(m.CONFIG,cfg)
                 m.session_queue.revoke(m,cfg)

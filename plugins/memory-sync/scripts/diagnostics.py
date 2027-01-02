@@ -56,6 +56,12 @@ def _issue(m, error):
     action = SCOPES[scope]
     for marker, message in (
         ("another memory sync", "Wait for the current sync to finish and retry."),
+        ("timed out", "A Git operation timed out. Check connectivity and retry."),
+        ("transcript changed", "Wait for the active turn to finish before retrying."),
+        ("incomplete transcript", "Inspect the local transcript format after the turn finishes."),
+        ("divergent local transcript", "Keep both copies. Resume the published session as a fork."),
+        ("local transcript is shorter", "The remote snapshot is longer. Check sessions status before resuming."),
+        ("exceeds the 512", "The transcript exceeds the session size limit."),
         ("push", "Check write access and unpublished commits in the private clone."),
         ("pull", "Check read access and branch divergence in the private clone."),
         ("fetch", "Check the network and read access to the private clone."),
@@ -201,7 +207,7 @@ def _projects(m, batch, report, check):
         ref = _ref(m, root)
         if root in errors or counts["ambiguous"]:
             check("error", "sessions", f"Check transcript paths for checkout {ref} with memory-sync sessions status.")
-        report["projects"].append(dict(project=row["project"], checkout=str(root), ref=ref,
+        report["projects"].append(dict(project=row["project"], checkout=str(root), ref=ref, remote=row["remote"],
                                        worktree=m.main_checkout(root) != root,
                                        learning=bool(m.learning.policy(m, cfg, row["project"])), sessions=counts))
     rows = report["projects"]
@@ -268,6 +274,8 @@ def _print(report):
     for name in ("grants", "summary", "rules"):
         if report[name]:
             print(name, " ".join(f"{k}={v}" for k, v in report[name].items()))
+    # Resolve only for this display. Persist hashes, never checkout paths.
+    paths = {row["ref"]: row["checkout"] for row in report["projects"]}
     runs = list(report["history"])
     if report["last_sync"] and report["last_sync"] not in runs:
         runs.append(report["last_sync"])
@@ -276,7 +284,9 @@ def _print(report):
         print(run.get("finished"), "sync-all" + flags, "OK" if run.get("ok") else "FAILED",
               "uploaded", run["summary"].get("sessions_uploaded", "?"), "conflicts", run["summary"].get("conflicts", "?"))
         for error in run["errors"]:
-            print(" ", error["scope"], error.get("ref", ""), error["action"])
+            ref = error.get("ref", "")
+            path = json.dumps(paths[ref], ensure_ascii=False) if isinstance(ref, str) and ref in paths else ref
+            print(" ", error["scope"], path, error["action"])
     if not report["last_sync"]:
         print("No recorded non-preview sync-all in retained history.")
     print("Per-checkout details: memory-sync doctor --json")

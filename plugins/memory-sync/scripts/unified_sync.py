@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import learning
+import project_identity
 import session_queue as queue
 import session_sync as sessions
 
@@ -145,15 +146,16 @@ class Batch:
                 ambiguous.update((root, previous))
         for root in sorted(candidates):
             try:
-                actual, ident = m.project(root, cfg)
+                actual, main = project_identity.checkout(m, cfg, root)
+                ident, remote = project_identity.identity(m, cfg, actual, main)
+                project_identity.authorize(m, cfg, ident)
                 if actual != root:
                     raise m.SyncError("Unexpected checkout root")
             except (m.SyncError, ValueError, OSError) as exc:
                 self.skip(root, _failure(m, exc))
                 continue
             try:
-                main = m.main_checkout(root)
-                if main not in candidates or (main != root and m.project(main, cfg) != (main, ident)):
+                if main not in candidates:
                     raise m.SyncError("Main checkout is outside discovery or has a different identity.")
                 if root in ambiguous or main in ambiguous:
                     raise m.SyncError("Ambiguous Claude project folder. Check colliding checkout paths.")
@@ -164,7 +166,8 @@ class Batch:
             share = bool(not self.memory_only and settings.get("enabled") and
                          (settings.get("all_authorized_projects") or ident in settings.get("allowed", [])))
             learn = bool(not self.memory_only and learning.policy(m, cfg, ident))
-            self.rows[root] = dict(project=ident, checkout=str(root), memory={}, sessions={"enabled": share},
+            self.rows[root] = dict(project=ident, checkout=str(root), remote=remote, memory={},
+                                   sessions={"enabled": share},
                                    learning={"enabled": learn})
 
     def markdown(self):

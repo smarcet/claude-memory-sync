@@ -179,6 +179,22 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertFalse(report["last_sync"]["ok"])
         self.assertTrue(report["last_sync"]["memory_only"])
 
+    def test_history_resolves_paths_on_screen_only(self):
+        diagnostics.record(m, {"ok": False, "errors": [
+            {"checkout": str(self.source), "scope": "sessions", "error": "Transcript changed during snapshot"}]},
+            time.time())
+        receipt, = (self.data / "history").rglob("*.json")
+        before = receipt.read_bytes()
+        self.assertNotIn(str(self.source).encode(), before)
+        # The same ref format has been used since v1.3.5.
+        ref = json.loads(before)["errors"][0]["ref"]
+        output = self.doctor("--history", "5")
+        self.assertIn(str(self.source), output)
+        self.assertIn("active turn", output)
+        self.source.rename(self.source.parent / "renamed")
+        self.assertIn(ref, self.doctor())
+        self.assertEqual(before, receipt.read_bytes())
+
     def test_history_retention_and_links(self):
         for _ in range(51):
             diagnostics.record(m, {"ok": True}, time.time())
